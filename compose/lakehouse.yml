@@ -1,0 +1,219 @@
+# Core lakehouse: the Polaris catalog and the Spark cluster.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-polaris-db: &polaris-db
+  POLARIS_PERSISTENCE_TYPE: relational-jdbc
+  POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+  QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://postgres-meta:5432/polaris
+  QUARKUS_DATASOURCE_USERNAME: polaris
+  QUARKUS_DATASOURCE_PASSWORD: ${POLARIS_DB_PASSWORD}
+
+services:
+  # One-shot: creates Polaris's schema and root account in postgres-meta.
+  polaris-bootstrap:
+    image: apache/polaris-admin-tool:${POLARIS_VERSION}
+    depends_on:
+      postgres-meta:
+        condition: service_healthy
+    environment:
+      <<: *polaris-db
+    command:
+      - bootstrap
+      - --realm=${POLARIS_REALM}
+      - --credential=${POLARIS_REALM},${POLARIS_ROOT_CLIENT_ID},${POLARIS_ROOT_CLIENT_SECRET}
+    logging: *logging
+
+  polaris:
+    image: apache/polaris:${POLARIS_VERSION}
+    hostname: polaris
+    restart: unless-stopped
+    depends_on:
+      polaris-bootstrap:
+        condition: service_completed_successfully
+      rustfs-setup:
+        condition: service_completed_successfully
+    environment:
+      <<: *polaris-db
+      POLARIS_REALM_CONTEXT_REALMS: ${POLARIS_REALM}
+      QUARKUS_OTEL_SDK_DISABLED: "true"
+      # Let DROP TABLE ... PURGE delete a table's files. Off by default in Polaris.
+      polaris.features."DROP_WITH_PURGE_ENABLED": "true"
+      # Polaris reuses the storage credentials it obtains from RustFS for this
+      # long (default 30 minutes). The timer does not advance while the machine
+      # sleeps, but the credentials still expire, so after a long sleep Polaris
+      # would keep using dead credentials and every query would fail with
+      # "Access Key Id ... does not exist". One minute keeps that window short.
+      polaris.features."STORAGE_CREDENTIAL_CACHE_DURATION_SECONDS": "60"
+      # Polaris uses these keys to read and write table metadata in RustFS and
+      # to mint the short-lived credentials it hands to engines.
+      AWS_REGION: ${S3_REGION}
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY}
+    ports:
+      - "${HOST_BIND}:${POLARIS_PORT}:8181"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8182/q/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    mem_limit: 768m
+    logging: *logging
+
+  # One-shot: creates the catalog, namespaces, roles and service accounts.
+  polaris-setup:
+    image: alpine/curl:8.23.0
+    depends_on:
+      polaris:
+        condition: service_healthy
+    environment:
+      POLARIS_URL: http://polaris:8181
+      POLARIS_REALM: ${POLARIS_REALM}
+      POLARIS_CATALOG: ${POLARIS_CATALOG}
+      POLARIS_ROOT_CLIENT_ID: ${POLARIS_ROOT_CLIENT_ID}
+      POLARIS_ROOT_CLIENT_SECRET: ${POLARIS_ROOT_CLIENT_SECRET}
+      POLARIS_ENGINE_CLIENT_ID: ${POLARIS_ENGINE_CLIENT_ID}
+      POLARIS_ENGINE_CLIENT_SECRET: ${POLARIS_ENGINE_CLIENT_SECRET}
+      POLARIS_READER_CLIENT_ID: ${POLARIS_READER_CLIENT_ID}
+      POLARIS_READER_CLIENT_SECRET: ${POLARIS_READER_CLIENT_SECRET}
+      LAKEHOUSE_BUCKET: ${LAKEHOUSE_BUCKET}
+      S3_REGION: ${S3_REGION}
+      S3_ENDPOINT: http://rustfs:9000
+    volumes:
+      - ../polaris/setup.sh:/setup.sh:ro
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    logging: *logging
+
+  # --------------------------------------------------------------- Spark
+  spark-master:
+    <<: &spark-common
+      image: edp/spark:${SPARK_VERSION}
+      build:
+        context: ../docker
+        target: spark
+        args:
+          SPARK_VERSION: ${SPARK_VERSION}
+          ICEBERG_VERSION: ${ICEBERG_VERSION}
+      restart: unless-stopped
+      volumes:
+        - ../spark/conf:/opt/spark/conf:ro
+      logging: *logging
+    hostname: spark-master
+    environment:
+      SPARK_DAEMON_MEMORY: 256m
+    command:
+      - spark-class
+      - org.apache.spark.deploy.master.Master
+      - --host
+      - spark-master
+      - --port
+      - "7077"
+      - --webui-port
+      - "8080"
+    ports:
+      - "${HOST_BIND}:${SPARK_MASTER_UI_PORT}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8080"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 512m
+
+  spark-worker:
+    <<: *spark-common
+    hostname: spark-worker
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    environment:
+      SPARK_DAEMON_MEMORY: 256m
+      # Delete finished applications' work directories after a day.
+      SPARK_WORKER_OPTS: -Dspark.worker.cleanup.enabled=true -Dspark.worker.cleanup.appDataTtl=86400
+    command:
+      - spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - --cores
+      - "${SPARK_WORKER_CORES}"
+      - --memory
+      - ${SPARK_WORKER_MEMORY}
+      - --webui-port
+      - "8081"
+      - spark://spark-master:7077
+    ports:
+      - "${HOST_BIND}:${SPARK_WORKER_UI_PORT}:8081"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8081"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    # The worker daemon plus the executors it launches.
+    mem_limit: 4g
+
+  # The SQL endpoint for dbt and SQL clients (DBeaver, DataGrip): Apache Kyuubi.
+  # It accepts JDBC connections and runs the queries on a Spark application it
+  # starts on the cluster. It is used instead of Spark's own JDBC server because
+  # it lists the lakehouse catalog's tables to clients; Spark's own does not.
+  # Settings: kyuubi/conf/kyuubi-defaults.conf.
+  kyuubi:
+    image: edp/kyuubi:${KYUUBI_VERSION}
+    build:
+      context: ../docker
+      target: kyuubi
+      args:
+        SPARK_VERSION: ${SPARK_VERSION}
+        ICEBERG_VERSION: ${ICEBERG_VERSION}
+        KYUUBI_VERSION: ${KYUUBI_VERSION}
+    hostname: kyuubi
+    restart: unless-stopped
+    depends_on:
+      spark-worker:
+        condition: service_healthy
+      polaris-setup:
+        condition: service_completed_successfully
+    environment:
+      # Heap of the Kyuubi server itself. The Spark application it starts is
+      # sized in kyuubi-defaults.conf.
+      KYUUBI_JAVA_OPTS: -Xmx384m
+      POLARIS_CATALOG: ${POLARIS_CATALOG}
+      POLARIS_CREDENTIAL: ${POLARIS_ENGINE_CLIENT_ID}:${POLARIS_ENGINE_CLIENT_SECRET}
+      # Only needed to run ingestion jobs by hand from this container (make run-*).
+      SHOP_JDBC_URL: jdbc:postgresql://postgres-prod:5432/${PROD_PG_DB}
+      SHOP_DB_USER: ${INGEST_DB_USER}
+      SHOP_DB_PASSWORD: ${INGEST_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_CONNECT_URL: http://kafka-connect:8083
+    volumes:
+      - ../spark/conf:/opt/spark/conf:ro
+      - ../kyuubi/conf/kyuubi-defaults.conf:/opt/kyuubi/conf/kyuubi-defaults.conf:ro
+      - ../spark/jobs:/opt/platform/spark/jobs:ro
+      - ../ingestion:/opt/platform/ingestion:ro
+      - spark-checkpoints:/opt/platform/state/checkpoints
+    command: ["kyuubi", "run"]
+    ports:
+      # JDBC: jdbc:hive2://localhost:<SQL_PORT>
+      - "${HOST_BIND}:${SQL_PORT}:10009"
+      # Spark UI of the running queries. Only answers while the Spark
+      # application is up; it stops after 30 idle minutes.
+      - "${HOST_BIND}:${SQL_UI_PORT}:4040"
+    healthcheck:
+      # Kyuubi listens on its hostname, not on localhost.
+      test: ["CMD", "bash", "-c", "</dev/tcp/kyuubi/10009"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+    logging: *logging
+    # The Kyuubi server, the Spark driver it starts, and room for a job run by hand.
+    mem_limit: 2560m
+
+volumes:
+  # Structured Streaming progress for the CDC job. Shared with Airflow, which
+  # normally runs that job.
+  spark-checkpoints:

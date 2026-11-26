@@ -1,0 +1,28 @@
+version: 2
+
+sources:
+  - name: silver_shop
+    description: >
+      Current state of the shop source system, one row per primary key, built
+      by the platform's Spark jobs. Rows deleted at the source are kept and
+      flagged with _is_deleted.
+    schema: silver
+    tables:
+      - name: countries
+        identifier: shop_countries
+        description: Reference list of countries. Batch ingestion, full reload.
+      - name: customers
+        identifier: shop_customers
+        description: Customer master data. Batch ingestion, incremental on updated_at.
+      - name: products
+        identifier: shop_products
+        description: Product catalogue. Batch ingestion, incremental on updated_at.
+      - name: orders
+        identifier: shop_orders
+        description: Customer orders. CDC ingestion.
+      - name: order_items
+        identifier: shop_order_items
+        description: Lines of each order. CDC ingestion.
+      - name: payments
+        identifier: shop_payments
+        description: Payments made against orders. CDC ingestion.

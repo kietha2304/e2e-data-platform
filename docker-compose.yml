@@ -1,0 +1,11 @@
+# E2E data platform. Services are grouped into the files below.
+# Core services always start; airflow, cdc and datahub are profiles
+# selected by COMPOSE_PROFILES in .env.
+name: edp
+
+include:
+  - compose/storage.yml
+  - compose/lakehouse.yml
+  - compose/streaming.yml
+  - compose/airflow.yml
+  - compose/datahub.yml

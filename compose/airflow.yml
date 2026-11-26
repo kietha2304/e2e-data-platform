@@ -1,0 +1,155 @@
+# Airflow (profile: airflow). LocalExecutor: tasks run inside the scheduler
+# container, so there is no Redis, no Celery worker and no triggerer.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-airflow-common: &airflow-common
+  image: edp/airflow:${AIRFLOW_VERSION}
+  build:
+    context: ../docker
+    target: airflow
+    args:
+      SPARK_VERSION: ${SPARK_VERSION}
+      ICEBERG_VERSION: ${ICEBERG_VERSION}
+      AIRFLOW_VERSION: ${AIRFLOW_VERSION}
+  profiles: [airflow]
+  restart: unless-stopped
+  environment: &airflow-env
+    # --- Airflow ------------------------------------------------------------
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${AIRFLOW_DB_PASSWORD}@postgres-meta:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY}
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # LocalExecutor starts this many worker processes at boot (default 32).
+    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+    AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "60"
+    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "60"
+    # --- Connections --------------------------------------------------------
+    AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "spark://spark-master", "port": 7077, "extra": {"deploy-mode": "client"}}'
+    AIRFLOW_CONN_DATAHUB_REST_DEFAULT: '{"conn_type": "datahub-rest", "host": "http://datahub-gms:8080"}'
+    # The DataHub plugin reports every task run. Turn it off when the datahub
+    # profile is not running.
+    AIRFLOW__DATAHUB__ENABLED: ${DATAHUB_LINEAGE_ENABLED}
+    # Airflow assets are only used here to trigger DAGs; they are not datasets.
+    AIRFLOW__DATAHUB__CAPTURE_AIRFLOW_ASSETS: "false"
+    # --- What the jobs need (read by Spark jobs, dbt and connector.py) --------
+    POLARIS_CATALOG: ${POLARIS_CATALOG}
+    POLARIS_CREDENTIAL: ${POLARIS_ENGINE_CLIENT_ID}:${POLARIS_ENGINE_CLIENT_SECRET}
+    SHOP_JDBC_URL: jdbc:postgresql://postgres-prod:5432/${PROD_PG_DB}
+    SHOP_DB_USER: ${INGEST_DB_USER}
+    SHOP_DB_PASSWORD: ${INGEST_DB_PASSWORD}
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    KAFKA_CONNECT_URL: http://kafka-connect:8083
+    # DataHub ingestion (recipes in datahub/recipes)
+    DATAHUB_GMS_URL: http://datahub-gms:8080
+    POLARIS_READER_CREDENTIAL: ${POLARIS_READER_CLIENT_ID}:${POLARIS_READER_CLIENT_SECRET}
+    SHOP_DB_NAME: ${PROD_PG_DB}
+    # dbt
+    DBT_PROFILES_DIR: /opt/platform/dbt
+    DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+    DBT_USE_COLORS: "false"
+  volumes:
+    - ../airflow/dags:/opt/airflow/dags:ro
+    - airflow-logs:/opt/airflow/logs
+    - ../spark/conf:/opt/spark/conf:ro
+    - ../spark/jobs:/opt/platform/spark/jobs:ro
+    - ../ingestion:/opt/platform/ingestion:ro
+    - ../dbt:/opt/platform/dbt:ro
+    - ../datahub:/opt/platform/datahub:ro
+    - spark-checkpoints:/opt/platform/state/checkpoints
+    - dbt-state:/opt/platform/state/dbt
+  logging: *logging
+
+services:
+  # One-shot: migrates the metadata database, creates the admin user and the
+  # pool that keeps Spark work from overlapping.
+  airflow-init:
+    <<: *airflow-common
+    restart: "no"
+    depends_on:
+      postgres-meta:
+        condition: service_healthy
+    environment:
+      <<: *airflow-env
+      ADMIN_USER: ${AIRFLOW_ADMIN_USER}
+      ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        airflow db migrate
+        airflow users create --role Admin --username "$$ADMIN_USER" --password "$$ADMIN_PASSWORD" \
+          --firstname Platform --lastname Admin --email admin@example.com || true
+        airflow pools set spark 1 "Spark jobs and dbt runs. One slot, so they never overlap."
+
+  airflow-apiserver:
+    <<: *airflow-common
+    hostname: airflow-apiserver
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    command: api-server
+    ports:
+      - "${HOST_BIND}:${AIRFLOW_PORT}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    mem_limit: 1280m
+
+  # Runs the tasks too, so Spark drivers and dbt run in this container.
+  airflow-scheduler:
+    <<: *airflow-common
+    hostname: airflow-scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      airflow-apiserver:
+        condition: service_healthy
+    command: scheduler
+    healthcheck:
+      # The scheduler's own health endpoint. Cheaper than `airflow jobs check`,
+      # which starts a full Airflow process every time.
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    mem_limit: 2560m
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    hostname: airflow-dag-processor
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    command: dag-processor
+    healthcheck:
+      # There is no cheap endpoint here; this starts an Airflow process each
+      # time, so it runs rarely.
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 3m
+      timeout: 60s
+      retries: 3
+      start_period: 90s
+    mem_limit: 768m
+
+volumes:
+  airflow-logs:
+  # Shared with kyuubi; see compose/lakehouse.yml.
+  spark-checkpoints:
+  # dbt build output: target/ (manifest and catalog, read by DataHub) and logs.
+  dbt-state:

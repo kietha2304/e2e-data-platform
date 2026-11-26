@@ -1,0 +1,163 @@
+# Core storage: the two Postgres instances and the RustFS object store.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # Metadata for the platform's own applications: Polaris, Airflow, DataHub.
+  postgres-meta:
+    image: postgres:${POSTGRES_VERSION}
+    hostname: postgres-meta
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${META_PG_USER}
+      POSTGRES_PASSWORD: ${META_PG_PASSWORD}
+      POLARIS_DB_PASSWORD: ${POLARIS_DB_PASSWORD}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      DATAHUB_DB_PASSWORD: ${DATAHUB_DB_PASSWORD}
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=200"]
+    ports:
+      - "${HOST_BIND}:${META_PG_PORT}:5432"
+    volumes:
+      - postgres-meta-data:/var/lib/postgresql
+      - ../postgres/meta/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${META_PG_USER} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 512m
+    logging: *logging
+
+  # The source system. Logical replication is on so Debezium can read the WAL.
+  postgres-prod:
+    image: postgres:${POSTGRES_VERSION}
+    hostname: postgres-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PROD_PG_USER}
+      POSTGRES_PASSWORD: ${PROD_PG_PASSWORD}
+      POSTGRES_DB: ${PROD_PG_DB}
+      INGEST_DB_USER: ${INGEST_DB_USER}
+      INGEST_DB_PASSWORD: ${INGEST_DB_PASSWORD}
+      CDC_DB_USER: ${CDC_DB_USER}
+      CDC_DB_PASSWORD: ${CDC_DB_PASSWORD}
+      APP_DB_USER: ${APP_DB_USER}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - wal_level=logical
+      - -c
+      - max_wal_senders=4
+      - -c
+      - max_replication_slots=4
+      # Cap the WAL a stalled replication slot can retain, so a stopped CDC
+      # connector cannot fill the disk. Past the cap the slot is invalidated
+      # and the connector needs a fresh snapshot.
+      - -c
+      - max_slot_wal_keep_size=2GB
+    ports:
+      - "${HOST_BIND}:${PROD_PG_PORT}:5432"
+    volumes:
+      - postgres-prod-data:/var/lib/postgresql
+      - ../postgres/prod/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PROD_PG_USER} -d ${PROD_PG_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 384m
+    logging: *logging
+
+  # Stands in for the application that writes to the source database. Every
+  # few seconds it places orders, takes payments, moves orders along, cancels
+  # and deletes some, and edits customers and products (scripts/traffic.sql).
+  # Remove "traffic" from COMPOSE_PROFILES in .env to run without it.
+  traffic:
+    image: postgres:${POSTGRES_VERSION}
+    profiles: [traffic]
+    restart: unless-stopped
+    depends_on:
+      postgres-prod:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres-prod
+      PGDATABASE: ${PROD_PG_DB}
+      PGUSER: ${APP_DB_USER}
+      PGPASSWORD: ${APP_DB_PASSWORD}
+      INTERVAL_SECONDS: ${TRAFFIC_INTERVAL_SECONDS}
+    volumes:
+      - ../scripts/traffic.sql:/traffic.sql:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        echo "Simulating shop activity every $$INTERVAL_SECONDS seconds."
+        while true; do
+          # Prints one line per round; a failed round prints psql's error and
+          # the loop simply tries again.
+          psql -v ON_ERROR_STOP=1 -q -f /traffic.sql 2>&1 | sed 's/^psql:[^ ]* NOTICE:  //'
+          sleep "$$INTERVAL_SECONDS"
+        done
+    stop_grace_period: 2s
+    mem_limit: 64m
+    logging: *logging
+
+  rustfs:
+    image: rustfs/rustfs:${RUSTFS_VERSION}
+    hostname: rustfs
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "${HOST_BIND}:${RUSTFS_API_PORT}:9000"
+      - "${HOST_BIND}:${RUSTFS_CONSOLE_PORT}:9001"
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 512m
+    logging: *logging
+
+  # One-shot: creates the lakehouse bucket, then exits.
+  rustfs-setup:
+    image: amazon/aws-cli:2.39.6
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY}
+      AWS_DEFAULT_REGION: ${S3_REGION}
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      LAKEHOUSE_BUCKET: ${LAKEHOUSE_BUCKET}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if aws s3api head-bucket --bucket "$$LAKEHOUSE_BUCKET" 2>/dev/null; then
+          echo "Bucket $$LAKEHOUSE_BUCKET already exists."
+        else
+          aws s3 mb "s3://$$LAKEHOUSE_BUCKET" && echo "Created bucket $$LAKEHOUSE_BUCKET."
+        fi
+    logging: *logging
+
+volumes:
+  postgres-meta-data:
+  postgres-prod-data:
+  rustfs-data:

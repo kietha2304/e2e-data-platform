@@ -1,0 +1,204 @@
+# DataHub (profile: datahub). Adapted from DataHub's own quickstart, with three
+# changes: metadata is stored in postgres-meta instead of MySQL, events go
+# through the shared Kafka broker, and the actions container is left out
+# because Airflow runs metadata ingestion here.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Storage, messaging and search settings shared by the backend and the setup job.
+x-datahub-backends: &datahub-backends
+  EBEAN_DATASOURCE_DRIVER: org.postgresql.Driver
+  EBEAN_DATASOURCE_HOST: postgres-meta:5432
+  EBEAN_DATASOURCE_URL: jdbc:postgresql://postgres-meta:5432/datahub
+  EBEAN_DATASOURCE_USERNAME: datahub
+  EBEAN_DATASOURCE_PASSWORD: ${DATAHUB_DB_PASSWORD}
+  # DataHub can queue events in Postgres instead of Kafka. Kafka is already
+  # running for CDC, so it is used here.
+  DATAHUB_PGQUEUE_ENABLED: "false"
+  KAFKA_BOOTSTRAP_SERVER: kafka:9092
+  # The schema registry built into the backend; no separate service.
+  SCHEMA_REGISTRY_TYPE: INTERNAL
+  KAFKA_SCHEMAREGISTRY_URL: http://datahub-gms:8080/schema-registry/api/
+  ELASTICSEARCH_HOST: opensearch
+  ELASTICSEARCH_PORT: "9200"
+  ELASTICSEARCH_PROTOCOL: http
+  ELASTICSEARCH_USE_SSL: "false"
+  ELASTICSEARCH_IMPLEMENTATION: opensearch
+  ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX: "true"
+  ELASTICSEARCH_INDEX_BUILDER_SETTINGS_REINDEX: "true"
+  GRAPH_SERVICE_IMPL: elasticsearch
+  ENTITY_REGISTRY_CONFIG_PATH: /datahub/datahub-gms/resources/entity-registry.yml
+  ENTITY_VERSIONING_ENABLED: "true"
+  DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SECRET}
+  DATAHUB_TOKEN_SERVICE_SIGNING_KEY: ${DATAHUB_TOKEN_SIGNING_KEY}
+  DATAHUB_TOKEN_SERVICE_SALT: ${DATAHUB_TOKEN_SALT}
+  DATAHUB_GMS_HOST: datahub-gms
+  DATAHUB_GMS_PORT: "8080"
+  DATAHUB_BASE_PATH: /
+  DATAHUB_GMS_BASE_PATH: /
+  DATAHUB_TELEMETRY_ENABLED: "false"
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION}
+    hostname: opensearch
+    profiles: [datahub]
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      # Otherwise a second JVM starts just to collect performance metrics.
+      DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"
+      # DataHub's quickstart allows 1 GB; this catalog is small.
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m -Dlog4j2.formatMsgNoLookups=true
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=0s'"]
+      interval: 10s
+      timeout: 15s
+      retries: 18
+      start_period: 40s
+    mem_limit: 1280m
+    logging: *logging
+
+  # One-shot: creates DataHub's tables, Kafka topics and search indices, and
+  # applies upgrades. Runs before the backend on every start.
+  datahub-system-update:
+    image: acryldata/datahub-upgrade:${DATAHUB_VERSION}
+    hostname: datahub-system-update
+    profiles: [datahub]
+    depends_on:
+      postgres-meta:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    command: ["-u", "SystemUpdate"]
+    environment:
+      <<: *datahub-backends
+      DATAHUB_SQL_SETUP_ENABLED: "true"
+      DATAHUB_DB_NAME: datahub
+      CREATE_USER: "false"
+      DATAHUB_PRECREATE_TOPICS: "true"
+      PARTITIONS: "1"
+      SCHEMA_REGISTRY_SYSTEM_UPDATE: "true"
+      SPRING_KAFKA_PROPERTIES_AUTO_REGISTER_SCHEMAS: "true"
+      SPRING_KAFKA_PROPERTIES_USE_LATEST_VERSION: "true"
+      USE_CONFLUENT_SCHEMA_REGISTRY: "false"
+      BACKFILL_BROWSE_PATHS_V2: "true"
+      REPROCESS_DEFAULT_BROWSE_PATHS_V2: "false"
+      ELASTICSEARCH_BUILD_INDICES_CLONE_INDICES: "false"
+      ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS: "3"
+      # Without a cap this JVM sizes itself from the whole machine. It reruns
+      # on every `docker compose up`, alongside everything already running.
+      JAVA_TOOL_OPTIONS: -Xmx768m
+    mem_limit: 1536m
+    logging: *logging
+
+  # The DataHub backend (GMS). Also consumes its own Kafka topics, so there
+  # are no separate consumer containers.
+  datahub-gms:
+    image: acryldata/datahub-gms:${DATAHUB_VERSION}
+    hostname: datahub-gms
+    profiles: [datahub]
+    restart: unless-stopped
+    depends_on:
+      datahub-system-update:
+        condition: service_completed_successfully
+    environment:
+      <<: *datahub-backends
+      DATAHUB_SERVER_TYPE: quickstart
+      # 1 GB is what DataHub's quickstart sets; do not go lower.
+      JAVA_OPTS: -Xms512m -Xmx1g
+      MAE_CONSUMER_ENABLED: "true"
+      MCE_CONSUMER_ENABLED: "true"
+      PE_CONSUMER_ENABLED: "true"
+      MCL_CONSUMER_BATCH_ENABLED: "true"
+      MCP_CONSUMER_BATCH_ENABLED: "true"
+      # No access tokens are required to call the backend. Ports are bound to
+      # localhost only; turn this on before exposing DataHub to a network.
+      METADATA_SERVICE_AUTH_ENABLED: "false"
+      # Ingestion is run by Airflow, not from the DataHub UI.
+      UI_INGESTION_ENABLED: "false"
+      ENTITY_SERVICE_ENABLE_RETENTION: "true"
+      GRAPH_SERVICE_DIFF_MODE_ENABLED: "true"
+      ES_BULK_REFRESH_POLICY: NONE
+      ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS: "3"
+      ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS: "3"
+      STRICT_URN_VALIDATION_ENABLED: "true"
+      # Impact-analysis results are cached for a day by default, which hides
+      # lineage that was ingested since. Five minutes keeps them current.
+      CACHE_SEARCH_LINEAGE_TTL_SECONDS: "300"
+      THEME_V2_DEFAULT: "true"
+      SHOW_HOME_PAGE_REDESIGN: "true"
+      SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN: "true"
+    ports:
+      - "${HOST_BIND}:${DATAHUB_GMS_PORT}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
+    mem_limit: 2g
+    logging: *logging
+
+  datahub-frontend:
+    image: acryldata/datahub-frontend-react:${DATAHUB_VERSION}
+    hostname: datahub-frontend
+    profiles: [datahub]
+    restart: unless-stopped
+    depends_on:
+      datahub-gms:
+        condition: service_healthy
+    environment:
+      DATAHUB_GMS_HOST: datahub-gms
+      DATAHUB_GMS_PORT: "8080"
+      DATAHUB_BASE_PATH: /
+      DATAHUB_GMS_BASE_PATH: /
+      PLAY_HTTP_CONTEXT: /
+      DATAHUB_APP_VERSION: ${DATAHUB_VERSION}
+      DATAHUB_SECRET: ${DATAHUB_SECRET}
+      DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SECRET}
+      DATAHUB_TRACKING_TOPIC: DataHubUsageEvent_v1
+      DATAHUB_PLAY_MEM_BUFFER_SIZE: 10MB
+      KAFKA_BOOTSTRAP_SERVER: kafka:9092
+      ELASTIC_CLIENT_HOST: opensearch
+      ELASTIC_CLIENT_PORT: "9200"
+      THEME_V2_DEFAULT: "true"
+      # Heap lowered from the quickstart's 512 MB; the other flags are its defaults.
+      JAVA_OPTS: >-
+        -Xms256m -Xmx384m -Dhttp.port=9002
+        -Dconfig.file=datahub-frontend/conf/application.conf
+        -Djava.security.auth.login.config=datahub-frontend/conf/jaas.conf
+        -Dlogback.configurationFile=datahub-frontend/conf/logback.xml
+        -Dlogback.debug=false -Dpidfile.path=/dev/null
+    configs:
+      # The login accounts: one admin user, password from .env.
+      - source: datahub-users
+        target: /datahub-frontend/conf/user.props
+    ports:
+      - "${HOST_BIND}:${DATAHUB_UI_PORT}:9002"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail --output /dev/null http://localhost:9002/admin"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    mem_limit: 768m
+    logging: *logging
+
+configs:
+  datahub-users:
+    content: |
+      datahub:${DATAHUB_ADMIN_PASSWORD}
+
+volumes:
+  opensearch-data:

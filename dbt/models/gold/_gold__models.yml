@@ -1,0 +1,85 @@
+version: 2
+
+models:
+  - name: dim_customers
+    description: One row per customer, with the customer's country and region.
+    columns:
+      - name: customer_id
+        description: Primary key.
+        data_tests: [unique, not_null]
+      - name: email
+        data_tests: [not_null]
+      - name: segment
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [consumer, business]
+      - name: country_name
+        description: Null only if the customer's country code is missing from the country list.
+        data_tests: [not_null]
+
+  - name: dim_products
+    description: One row per product in the catalogue.
+    columns:
+      - name: product_id
+        description: Primary key.
+        data_tests: [unique, not_null]
+      - name: sku
+        data_tests: [unique, not_null]
+
+  - name: fct_orders
+    description: >
+      One row per order, with its item totals and payment totals. Orders
+      deleted at the source are excluded.
+    columns:
+      - name: order_id
+        description: Primary key.
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests:
+          - not_null
+          # Orders arrive by CDC within minutes; a brand-new customer arrives
+          # with the hourly batch load. Until then the order has no matching
+          # customer here, so this warns instead of failing the build.
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+              config:
+                severity: warn
+      - name: order_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [pending, paid, shipped, delivered, cancelled]
+      - name: is_completed
+        description: True once the order is paid, shipped or delivered. Revenue figures count only these orders.
+      - name: order_amount
+        description: Order total as recorded by the source system.
+      - name: items_amount
+        description: Sum of quantity x unit price over the order's lines.
+      - name: paid_amount
+        description: Sum of captured payments.
+
+  - name: fct_order_items
+    description: One row per order line, with the order's date, status and customer.
+    columns:
+      - name: order_item_id
+        description: Primary key.
+        data_tests: [unique, not_null]
+      - name: order_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_orders')
+                field: order_id
+      - name: product_id
+        data_tests:
+          # Same timing gap as fct_orders.customer_id: a new product arrives
+          # with the hourly batch load, after the first order lines that use it.
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+              config:
+                severity: warn

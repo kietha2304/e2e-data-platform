@@ -1,0 +1,15 @@
+# Connection to the lakehouse through Kyuubi, the platform's SQL endpoint.
+# No credentials here: Kyuubi's Spark application holds the catalog credentials.
+edp:
+  target: prod
+  outputs:
+    prod:
+      type: spark
+      method: thrift
+      host: "{{ env_var('DBT_SPARK_HOST', 'kyuubi') }}"
+      port: "{{ env_var('DBT_SPARK_PORT', '10009') | int }}"
+      user: dbt
+      schema: gold
+      threads: 2
+      connect_retries: 3
+      connect_timeout: 30

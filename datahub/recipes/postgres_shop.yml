@@ -1,0 +1,22 @@
+# The source database: tables, columns, keys.
+pipeline_name: postgres_shop
+source:
+  type: postgres
+  config:
+    host_port: postgres-prod:5432
+    database: ${SHOP_DB_NAME}
+    username: ${SHOP_DB_USER}
+    password: ${SHOP_DB_PASSWORD}
+    schema_pattern:
+      allow: ["public"]
+    profiling:
+      enabled: false
+    # Remembers what it saw last time, so tables dropped at the source are
+    # removed from the catalog.
+    stateful_ingestion:
+      enabled: true
+      remove_stale_metadata: true
+sink:
+  type: datahub-rest
+  config:
+    server: ${DATAHUB_GMS_URL}

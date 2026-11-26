@@ -1,0 +1,64 @@
+# Every table the platform ingests, and how. Both ingestion methods, the silver
+# build and the Debezium connector read this file; adding a table here is all
+# it takes to bring it into bronze and silver.
+#
+# Choosing a method
+#   batch (default)  Start here. Simple to run and to debug.
+#     - with watermark_column: loads only rows changed since the last run.
+#     - without it: reloads the whole table each run and works out what
+#       changed, including deleted rows. Fine for small tables only.
+#   cdc              Reads the database's change log through Debezium. Use it
+#     when the table is large and changes often, when hard deletes must be
+#     captured, or when there is no reliable updated_at column.
+#     A cdc table must also be in the source database's publication:
+#       ALTER PUBLICATION edp_cdc ADD TABLE <table>;
+#
+# Table names in the lakehouse
+#   bronze.<source>_<table>        batch tables
+#   bronze.<source>_<table>_cdc    cdc tables (raw change events)
+#   silver.<source>_<table>        current state, whichever the method
+
+sources:
+  shop:
+    # Connection details come from environment variables with these names.
+    jdbc_url_env: SHOP_JDBC_URL
+    user_env: SHOP_DB_USER
+    password_env: SHOP_DB_PASSWORD
+    schema: public
+    # Debezium publishes each cdc table to the Kafka topic <topic_prefix>.<schema>.<table>.
+    topic_prefix: shop
+    # How often Airflow runs each method (cron or preset).
+    schedule:
+      batch: "@hourly"
+      cdc: "*/10 * * * *"
+    cdc:
+      # Names of environment variables on the Kafka Connect worker.
+      user_env: SHOP_CDC_USER
+      password_env: SHOP_CDC_PASSWORD
+      # Both exist in the source database; see postgres/prod/init/03-access.sh.
+      publication: edp_cdc
+      slot_name: edp_shop
+
+    tables:
+      countries:
+        primary_key: [country_code]
+
+      customers:
+        primary_key: [customer_id]
+        watermark_column: updated_at
+
+      products:
+        primary_key: [product_id]
+        watermark_column: updated_at
+
+      orders:
+        primary_key: [order_id]
+        method: cdc
+
+      order_items:
+        primary_key: [order_item_id]
+        method: cdc
+
+      payments:
+        primary_key: [payment_id]
+        method: cdc

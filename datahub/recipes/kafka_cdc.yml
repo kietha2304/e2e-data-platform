@@ -1,0 +1,18 @@
+# The Kafka topics Debezium writes change events to.
+# There is no schema registry (events are plain JSON), so the run reports two
+# warnings about missing schemas. They are expected.
+pipeline_name: kafka_cdc
+source:
+  type: kafka
+  config:
+    connection:
+      bootstrap: kafka:9092
+    topic_patterns:
+      allow: ['^shop\..*']
+    stateful_ingestion:
+      enabled: true
+      remove_stale_metadata: true
+sink:
+  type: datahub-rest
+  config:
+    server: ${DATAHUB_GMS_URL}

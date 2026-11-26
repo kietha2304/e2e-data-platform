@@ -1,0 +1,24 @@
+# dbt models, their descriptions, tests and test results, and the lineage
+# from silver to gold and marts. Reads the files dbt wrote on its last run.
+pipeline_name: dbt_edp
+source:
+  type: dbt
+  config:
+    manifest_path: /opt/platform/state/dbt/target/manifest.json
+    catalog_path: /opt/platform/state/dbt/target/catalog.json
+    run_results_paths:
+      - /opt/platform/state/dbt/target/run_results_build.json
+    # dbt models are materialised as Iceberg tables; this links each model to
+    # the table the iceberg recipe ingested.
+    target_platform: iceberg
+    # Name source tables by their real table name (shop_customers), not the
+    # short name dbt models use for them (customers), so they match the lakehouse.
+    use_identifiers: true
+    convert_urns_to_lowercase: false
+    stateful_ingestion:
+      enabled: true
+      remove_stale_metadata: true
+sink:
+  type: datahub-rest
+  config:
+    server: ${DATAHUB_GMS_URL}

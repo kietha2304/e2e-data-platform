@@ -1,0 +1,33 @@
+version: 2
+
+models:
+  - name: daily_sales
+    description: Sales totals per day. Revenue and units count completed orders only.
+    columns:
+      - name: order_date
+        description: Primary key. Calendar day of the order, in UTC.
+        data_tests: [unique, not_null]
+      - name: revenue
+        data_tests: [not_null]
+
+  - name: customer_360
+    description: One row per customer with lifetime order figures and a lifecycle stage.
+    columns:
+      - name: customer_id
+        description: Primary key.
+        data_tests: [unique, not_null]
+      - name: lifecycle_stage
+        description: >
+          never ordered; lapsed (no order in 60 days); loyal (5 or more completed
+          orders); repeat (2 to 4); new (fewer than 2).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['never ordered', lapsed, loyal, repeat, new]
+
+  - name: product_performance
+    description: Sales per product from completed orders, ranked within its category.
+    columns:
+      - name: product_id
+        description: Primary key.
+        data_tests: [unique, not_null]

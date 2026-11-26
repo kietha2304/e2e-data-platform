@@ -1,0 +1,24 @@
+# Every table in the lakehouse, read from the Polaris catalog with the
+# read-only service account.
+pipeline_name: iceberg_lakehouse
+source:
+  type: iceberg
+  config:
+    env: PROD
+    catalog:
+      lakehouse:
+        type: rest
+        uri: http://polaris:8181/api/catalog
+        warehouse: ${POLARIS_CATALOG}
+        credential: ${POLARIS_READER_CREDENTIAL}
+        scope: PRINCIPAL_ROLE:ALL
+        header.X-Iceberg-Access-Delegation: vended-credentials
+    profiling:
+      enabled: false
+    stateful_ingestion:
+      enabled: true
+      remove_stale_metadata: true
+sink:
+  type: datahub-rest
+  config:
+    server: ${DATAHUB_GMS_URL}

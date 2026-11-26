@@ -1,0 +1,23 @@
+name: edp
+version: 1.0.0
+config-version: 2
+profile: edp
+
+model-paths: [models]
+macro-paths: [macros]
+
+models:
+  edp:
+    +file_format: iceberg
+    # Staging models are compiled into the models that use them; they create
+    # nothing in the lakehouse. Query the silver tables directly instead.
+    staging:
+      +materialized: ephemeral
+    # Dimensions and facts shared across the company.
+    gold:
+      +materialized: table
+      +schema: gold
+    # Datasets shaped for one consumer or question.
+    marts:
+      +materialized: table
+      +schema: marts
