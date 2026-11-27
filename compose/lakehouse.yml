@@ -133,6 +133,9 @@ services:
         condition: service_healthy
     environment:
       SPARK_DAEMON_MEMORY: 256m
+      # Keeps a Java process's memory outside its heap small; the executors
+      # the worker launches inherit it. See "Memory" in the README.
+      MALLOC_ARENA_MAX: "2"
       # Delete finished applications' work directories after a day.
       SPARK_WORKER_OPTS: -Dspark.worker.cleanup.enabled=true -Dspark.worker.cleanup.appDataTtl=86400
     command:
@@ -153,8 +156,8 @@ services:
       timeout: 5s
       retries: 12
       start_period: 20s
-    # The worker daemon plus the executors it launches.
-    mem_limit: 4g
+    # The worker daemon plus the one executor it launches at a time.
+    mem_limit: 2g
 
   # The SQL endpoint for dbt and SQL clients (DBeaver, DataGrip): Apache Kyuubi.
   # It accepts JDBC connections and runs the queries on a Spark application it
@@ -181,6 +184,9 @@ services:
       # Heap of the Kyuubi server itself. The Spark application it starts is
       # sized in kyuubi-defaults.conf.
       KYUUBI_JAVA_OPTS: -Xmx384m
+      # Keeps a Java process's memory outside its heap small; the Spark
+      # application Kyuubi starts inherits it. See "Memory" in the README.
+      MALLOC_ARENA_MAX: "2"
       POLARIS_CATALOG: ${POLARIS_CATALOG}
       POLARIS_CREDENTIAL: ${POLARIS_ENGINE_CLIENT_ID}:${POLARIS_ENGINE_CLIENT_SECRET}
       # Only needed to run ingestion jobs by hand from this container (make run-*).
@@ -200,7 +206,7 @@ services:
       # JDBC: jdbc:hive2://localhost:<SQL_PORT>
       - "${HOST_BIND}:${SQL_PORT}:10009"
       # Spark UI of the running queries. Only answers while the Spark
-      # application is up; it stops after 30 idle minutes.
+      # application is up; it stops after 10 idle minutes.
       - "${HOST_BIND}:${SQL_UI_PORT}:4040"
     healthcheck:
       # Kyuubi listens on its hostname, not on localhost.

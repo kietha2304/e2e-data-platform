@@ -2,32 +2,842 @@ version: 2
 
 models:
   - name: daily_sales
-    description: Sales totals per day. Revenue and units count completed orders only.
+    description: "Sales per day. Revenue, units and customers count completed orders only."
+    meta:
+      domain: sales
+      owner: sales-analytics
     columns:
       - name: order_date
-        description: Primary key. Calendar day of the order, in UTC.
-        data_tests: [unique, not_null]
-      - name: revenue
-        data_tests: [not_null]
+        description: "Calendar day the orders were placed, in UTC. Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: orders
+        description: "Orders placed, whatever became of them."
+      - name: completed_orders
+        description: "Orders that are paid, shipped or delivered."
+        meta:
+          glossary_term: CompletedOrder
+      - name: cancelled_orders
+        description: "Orders that were cancelled."
+      - name: buying_customers
+        description: "Different customers with a completed order."
+        meta:
+          glossary_term: BuyingCustomers
+      - name: new_customers
+        description: "Customers whose first ever order was placed on the day."
+        meta:
+          glossary_term: NewCustomers
+      - name: units_sold
+        description: "Units on completed orders."
+        meta:
+          glossary_term: UnitsSold
+      - name: gross_revenue
+        description: "Goods at their price before discounts."
+        meta:
+          glossary_term: GrossRevenue
+      - name: discounts
+        description: "Promotion discounts given."
+      - name: net_revenue
+        description: "Goods after discounts. Excludes shipping and tax."
+        meta:
+          glossary_term: NetRevenue
+        data_tests:
+          - not_null
+      - name: shipping_revenue
+        description: "Shipping fees charged to customers."
+      - name: tax_collected
+        description: "Tax charged on the orders."
+      - name: refunded_amount
+        description: "Refunds completed so far against the day's orders."
+        meta:
+          glossary_term: RefundedAmount
+      - name: average_order_value
+        description: "Net revenue per completed order."
+        meta:
+          glossary_term: AverageOrderValue
+
+  - name: monthly_sales
+    description: "Completed orders per month, customer country, channel and customer segment."
+    meta:
+      domain: sales
+      owner: sales-analytics
+    columns:
+      - name: monthly_sales_key
+        description: "Primary key: month, country, channel and segment joined by a bar."
+        data_tests:
+          - unique
+          - not_null
+      - name: order_month
+        description: "First day of the month."
+      - name: country_code
+        description: "Country the customer lives in."
+      - name: country_name
+        description: "Name of that country."
+      - name: region
+        description: "Sales region of that country."
+      - name: channel
+        description: "Where the orders were placed."
+      - name: segment
+        description: "Customer segment: consumer or business."
+      - name: orders
+        description: "Completed orders."
+        meta:
+          glossary_term: CompletedOrder
+      - name: buying_customers
+        description: "Different customers with a completed order."
+        meta:
+          glossary_term: BuyingCustomers
+      - name: units_sold
+        description: "Units on those orders."
+        meta:
+          glossary_term: UnitsSold
+      - name: net_revenue
+        description: "Goods after discounts."
+        meta:
+          glossary_term: NetRevenue
+      - name: average_order_value
+        description: "Net revenue per completed order."
+        meta:
+          glossary_term: AverageOrderValue
+
+  - name: category_performance
+    description: "Sales, margin, returns and ratings per product category, from completed orders."
+    meta:
+      domain: sales
+      owner: sales-analytics
+    columns:
+      - name: category_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: category_name
+        description: "Name of the category."
+      - name: department_name
+        description: "Department the category belongs to."
+      - name: products
+        description: "Products listed in the category."
+      - name: active_products
+        description: "Of those, products that can still be ordered."
+      - name: orders
+        description: "Completed orders with a product of the category."
+      - name: units_sold
+        description: "Units sold."
+        meta:
+          glossary_term: UnitsSold
+      - name: net_revenue
+        description: "Goods after discounts."
+        meta:
+          glossary_term: NetRevenue
+      - name: cost_of_goods
+        description: "What the shop paid for the units sold."
+        meta:
+          glossary_term: CostOfGoodsSold
+      - name: gross_margin
+        description: "Net revenue minus cost of goods."
+        meta:
+          glossary_term: GrossMargin
+      - name: gross_margin_rate
+        description: "Gross margin as a share of net revenue."
+        meta:
+          glossary_term: GrossMarginRate
+      - name: returned_units
+        description: "Units sent back."
+      - name: return_rate
+        description: "Units sent back as a share of units sold."
+        meta:
+          glossary_term: ReturnRate
+      - name: review_count
+        description: "Published reviews of the category's products."
+      - name: average_rating
+        description: "Average stars in those reviews."
+        meta:
+          glossary_term: AverageRating
+
+  - name: product_performance
+    description: "Sales, margin, returns, ratings and stock per product, ranked by revenue within its category."
+    meta:
+      domain: sales
+      owner: sales-analytics
+    columns:
+      - name: product_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: sku
+        description: "Stock keeping unit."
+      - name: product_name
+        description: "Product name."
+      - name: category_name
+        description: "Category the product is listed in."
+      - name: department_name
+        description: "Department of that category."
+      - name: brand_name
+        description: "Brand of the product."
+      - name: list_price
+        description: "Current list price, in USD."
+      - name: is_active
+        description: "False once the product is retired."
+      - name: orders
+        description: "Completed orders containing the product."
+      - name: units_sold
+        description: "Units sold."
+        meta:
+          glossary_term: UnitsSold
+      - name: net_revenue
+        description: "Goods after discounts."
+        meta:
+          glossary_term: NetRevenue
+      - name: gross_margin
+        description: "Net revenue minus cost of goods."
+        meta:
+          glossary_term: GrossMargin
+      - name: gross_margin_rate
+        description: "Gross margin as a share of net revenue."
+        meta:
+          glossary_term: GrossMarginRate
+      - name: returned_units
+        description: "Units sent back."
+      - name: return_rate
+        description: "Units sent back as a share of units sold."
+        meta:
+          glossary_term: ReturnRate
+      - name: review_count
+        description: "Published reviews."
+      - name: average_rating
+        description: "Average stars in those reviews."
+        meta:
+          glossary_term: AverageRating
+      - name: stock_on_hand
+        description: "Units on hand across all warehouses."
+        meta:
+          glossary_term: StockOnHand
+      - name: revenue_rank_in_category
+        description: "Rank by net revenue among the products of the same category, 1 is highest."
 
   - name: customer_360
-    description: One row per customer with lifetime order figures and a lifecycle stage.
+    description: "One row per customer with lifetime order figures, returns, support tickets and a lifecycle stage."
+    meta:
+      domain: customers
+      owner: customer-insights
     columns:
       - name: customer_id
-        description: Primary key.
-        data_tests: [unique, not_null]
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: full_name
+        description: "Customer name. Personal data."
+      - name: email
+        description: "Email address. Personal data."
+      - name: segment
+        description: "consumer or business."
+      - name: country_name
+        description: "Country the customer lives in."
+      - name: region
+        description: "Sales region of that country."
+      - name: signup_channel
+        description: "How the customer first reached the shop."
+      - name: customer_since
+        description: "When the customer signed up."
+      - name: lifetime_orders
+        description: "Orders placed, whatever became of them."
+      - name: completed_orders
+        description: "Orders that are paid, shipped or delivered."
+        meta:
+          glossary_term: CompletedOrder
+      - name: lifetime_revenue
+        description: "Net revenue of the customer's completed orders."
+        meta:
+          glossary_term: CustomerLifetimeValue
+      - name: average_order_value
+        description: "Lifetime revenue per completed order."
+        meta:
+          glossary_term: AverageOrderValue
+      - name: first_order_date
+        description: "Day of the first order."
+      - name: last_order_date
+        description: "Day of the most recent order."
+      - name: days_since_last_order
+        description: "Days from the most recent order to today."
+      - name: returns
+        description: "Returns the customer has requested."
+      - name: support_tickets
+        description: "Support requests the customer has sent."
+      - name: favourite_category
+        description: "The category the customer has spent most on."
       - name: lifecycle_stage
-        description: >
-          never ordered; lapsed (no order in 60 days); loyal (5 or more completed
-          orders); repeat (2 to 4); new (fewer than 2).
+        description: "never ordered; lapsed (no order in 90 days); loyal (6 or more completed orders); repeat (2 to 5); new (fewer than 2)."
+        meta:
+          glossary_term: LifecycleStage
         data_tests:
           - accepted_values:
               arguments:
-                values: ['never ordered', lapsed, loyal, repeat, new]
+                values: ["never ordered", "lapsed", "loyal", "repeat", "new"]
 
-  - name: product_performance
-    description: Sales per product from completed orders, ranked within its category.
+  - name: customer_cohort_retention
+    description: "Customers grouped by the month of their first completed order. Each row says how many of a group ordered again a given number of months later."
+    meta:
+      domain: customers
+      owner: customer-insights
+    columns:
+      - name: cohort_key
+        description: "Primary key: cohort month and months since, joined by a bar."
+        data_tests:
+          - unique
+          - not_null
+      - name: cohort_month
+        description: "First day of the month of the customers' first completed order."
+        meta:
+          glossary_term: Cohort
+      - name: months_since_first_order
+        description: "Months after the cohort month. 0 is the cohort month itself."
+      - name: cohort_size
+        description: "Customers in the cohort."
+      - name: active_customers
+        description: "Customers of the cohort with a completed order in that month."
+      - name: retention_rate
+        description: "Active customers as a share of the cohort."
+        meta:
+          glossary_term: RetentionRate
+      - name: net_revenue
+        description: "Net revenue from those customers in that month."
+        meta:
+          glossary_term: NetRevenue
+
+  - name: customer_rfm_segments
+    description: "Recency, frequency and monetary value of every customer who has bought, each scored from 1 (worst fifth) to 5 (best fifth), and the segment the scores put the customer in."
+    meta:
+      domain: customers
+      owner: customer-insights
+    columns:
+      - name: customer_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+      - name: recency_days
+        description: "Days since the last completed order."
+      - name: frequency
+        description: "Completed orders."
+      - name: monetary
+        description: "Net revenue of those orders."
+        meta:
+          glossary_term: CustomerLifetimeValue
+      - name: recency_score
+        description: "1 to 5, 5 for the most recent fifth of buyers."
+      - name: frequency_score
+        description: "1 to 5, 5 for the fifth that orders most often."
+      - name: monetary_score
+        description: "1 to 5, 5 for the fifth that spends most."
+      - name: rfm_segment
+        description: "champions, loyal, new or promising, at risk, hibernating, or needs attention."
+        meta:
+          glossary_term: RFMSegment
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["champions", "loyal", "new or promising", "at risk", "hibernating", "needs attention"]
+
+  - name: promotion_performance
+    description: "What each promotion code brought in, from completed orders."
+    meta:
+      domain: marketing
+      owner: growth-marketing
+    columns:
+      - name: promotion_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: promotion_code
+        description: "The code customers type in."
+      - name: discount_type
+        description: "percent, fixed_amount or free_shipping."
+      - name: discount_value
+        description: "The percentage or USD amount."
+      - name: starts_on
+        description: "First day the code is accepted."
+      - name: ends_on
+        description: "Last day the code is accepted."
+      - name: duration_days
+        description: "Number of days the promotion runs."
+      - name: orders
+        description: "Completed orders that used the code."
+      - name: customers
+        description: "Different customers who used it."
+      - name: new_customers
+        description: "Customers whose first ever order used it."
+        meta:
+          glossary_term: NewCustomers
+      - name: gross_revenue
+        description: "Goods on those orders before discounts."
+        meta:
+          glossary_term: GrossRevenue
+      - name: discount_given
+        description: "Discount the code took off."
+      - name: net_revenue
+        description: "Goods on those orders after discounts."
+        meta:
+          glossary_term: NetRevenue
+      - name: average_order_value
+        description: "Net revenue per order."
+        meta:
+          glossary_term: AverageOrderValue
+      - name: discount_rate
+        description: "Discount given as a share of gross revenue."
+        meta:
+          glossary_term: DiscountRate
+
+  - name: cart_conversion_daily
+    description: "Carts per day they were started: how many became orders, how many were abandoned, and what was left behind."
+    meta:
+      domain: marketing
+      owner: growth-marketing
+    columns:
+      - name: cart_date
+        description: "Calendar day the carts were started, in UTC. Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: carts
+        description: "Carts started."
+      - name: converted_carts
+        description: "Carts that became an order."
+      - name: abandoned_carts
+        description: "Carts left for a day without becoming an order."
+        meta:
+          glossary_term: AbandonedCart
+      - name: open_carts
+        description: "Carts still being filled."
+      - name: cart_conversion_rate
+        description: "Converted carts as a share of carts."
+        meta:
+          glossary_term: CartConversionRate
+      - name: cart_abandonment_rate
+        description: "Abandoned carts as a share of carts."
+        meta:
+          glossary_term: CartAbandonmentRate
+      - name: converted_amount
+        description: "Value of the carts that became orders."
+      - name: abandoned_amount
+        description: "Value of the carts that were abandoned."
+      - name: average_minutes_to_convert
+        description: "Average minutes from the first product to checkout."
+
+  - name: fulfilment_daily
+    description: "Parcels by the day the warehouse was asked to pack them: how fast they shipped and arrived, and how many kept the promised date."
+    meta:
+      domain: fulfilment
+      owner: operations
+    columns:
+      - name: shipment_date
+        description: "Calendar day of the packing requests, in UTC. Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shipments
+        description: "Parcels requested."
+      - name: shipped
+        description: "Of those, parcels collected by the carrier so far."
+      - name: delivered
+        description: "Of those, parcels delivered so far."
+      - name: average_days_to_ship
+        description: "Average days from request to collection."
+        meta:
+          glossary_term: DaysToShip
+      - name: average_days_in_transit
+        description: "Average days from collection to delivery."
+        meta:
+          glossary_term: DaysInTransit
+      - name: on_time_deliveries
+        description: "Parcels delivered on or before the promised date."
+      - name: late_deliveries
+        description: "Parcels delivered after the promised date."
+      - name: on_time_delivery_rate
+        description: "On-time deliveries as a share of delivered parcels."
+        meta:
+          glossary_term: OnTimeDeliveryRate
+      - name: shipping_cost
+        description: "What the carriers charged for the parcels."
+
+  - name: carrier_scorecard
+    description: "Speed, punctuality, losses and cost per carrier."
+    meta:
+      domain: fulfilment
+      owner: operations
+    columns:
+      - name: carrier_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: carrier_name
+        description: "Carrier name."
+      - name: service_level
+        description: "economy, standard or express."
+      - name: promised_delivery_days
+        description: "Days the carrier promises between collection and delivery."
+      - name: shipments
+        description: "Parcels given to the carrier."
+      - name: delivered
+        description: "Parcels delivered."
+      - name: lost
+        description: "Parcels lost."
+      - name: average_days_in_transit
+        description: "Average days from collection to delivery."
+        meta:
+          glossary_term: DaysInTransit
+      - name: on_time_delivery_rate
+        description: "Parcels delivered on or before the promised date, as a share of delivered parcels."
+        meta:
+          glossary_term: OnTimeDeliveryRate
+      - name: shipping_cost
+        description: "What the carrier charged in total."
+      - name: cost_per_shipment
+        description: "Shipping cost per parcel."
+
+  - name: returns_by_reason
+    description: "Returned units per product category and reason, as a share of what the category sold. Rejected returns are left out."
+    meta:
+      domain: fulfilment
+      owner: operations
+    columns:
+      - name: returns_key
+        description: "Primary key: category id and reason joined by a bar."
+        data_tests:
+          - unique
+          - not_null
+      - name: category_id
+        description: "The category of the returned products."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_categories')
+                field: category_id
+      - name: category_name
+        description: "Name of the category."
+      - name: department_name
+        description: "Department of the category."
+      - name: return_reason
+        description: "The customer's reason."
+        meta:
+          glossary_term: ReturnReason
+      - name: returns
+        description: "Returns with a product of the category for this reason."
+      - name: returned_units
+        description: "Units sent back."
+      - name: returned_amount
+        description: "Value of the units sent back."
+      - name: units_sold
+        description: "All units the category sold."
+      - name: return_rate
+        description: "Units sent back for this reason as a share of the units the category sold."
+        meta:
+          glossary_term: ReturnRate
+
+  - name: inventory_health
+    description: "Stock per product across all warehouses, set against the last 30 days of sales."
+    meta:
+      domain: inventory-procurement
+      owner: supply-chain
     columns:
       - name: product_id
-        description: Primary key.
-        data_tests: [unique, not_null]
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: sku
+        description: "Stock keeping unit."
+      - name: product_name
+        description: "Product name."
+      - name: category_name
+        description: "Category the product is listed in."
+      - name: supplier_name
+        description: "Supplier the product is bought from."
+      - name: is_active
+        description: "False once the product is retired."
+      - name: stock_on_hand
+        description: "Units on hand across all warehouses."
+        meta:
+          glossary_term: StockOnHand
+      - name: stock_reserved
+        description: "Units promised to paid orders that have not shipped."
+      - name: stock_value
+        description: "Units on hand at their current cost."
+        meta:
+          glossary_term: StockValue
+      - name: warehouses_out_of_stock
+        description: "Number of warehouses with no units of the product."
+      - name: units_sold_30d
+        description: "Units shipped in the last 30 days."
+      - name: units_on_order
+        description: "Units on purchase orders that have not arrived yet."
+      - name: days_of_cover
+        description: "Days the stock lasts at the sales rate of the last 30 days. Null without recent sales."
+        meta:
+          glossary_term: DaysOfCover
+      - name: stock_status
+        description: "out of stock; no recent sales; critical (under 7 days of cover); low (under 21); overstocked (over 90); otherwise healthy."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["out of stock", "no recent sales", "critical", "low", "overstocked", "healthy"]
+
+  - name: supplier_scorecard
+    description: "Delivery speed, punctuality, completeness and spend per supplier."
+    meta:
+      domain: inventory-procurement
+      owner: supply-chain
+    columns:
+      - name: supplier_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: supplier_name
+        description: "Supplier name."
+      - name: country_name
+        description: "Country the supplier ships from."
+      - name: quoted_lead_time_days
+        description: "Lead time the supplier quotes."
+      - name: purchase_orders
+        description: "Purchase orders sent to the supplier."
+      - name: open_purchase_orders
+        description: "Of those, orders that have not arrived yet."
+      - name: average_lead_time_days
+        description: "Average days from sending an order to receiving it."
+        meta:
+          glossary_term: SupplierLeadTime
+      - name: late_purchase_orders
+        description: "Orders that arrived after they were due."
+      - name: late_delivery_rate
+        description: "Late orders as a share of received orders."
+        meta:
+          glossary_term: LateDeliveryRate
+      - name: fill_rate
+        description: "Units received as a share of units ordered, over received orders."
+        meta:
+          glossary_term: SupplierFillRate
+      - name: spend
+        description: "Value of the units received, at the agreed cost."
+
+  - name: revenue_and_margin_daily
+    description: "Revenue, cost and margin per order date, and the refunds paid out on each day. One row per day since the first order."
+    meta:
+      domain: finance
+      owner: finance
+    columns:
+      - name: date_day
+        description: "The day. Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: gross_revenue
+        description: "Goods on completed orders before discounts."
+        meta:
+          glossary_term: GrossRevenue
+      - name: discounts
+        description: "Promotion discounts on those orders."
+      - name: net_revenue
+        description: "Goods after discounts."
+        meta:
+          glossary_term: NetRevenue
+        data_tests:
+          - not_null
+      - name: cost_of_goods
+        description: "What the shop paid for the units sold."
+        meta:
+          glossary_term: CostOfGoodsSold
+      - name: gross_margin
+        description: "Net revenue minus cost of goods."
+        meta:
+          glossary_term: GrossMargin
+      - name: gross_margin_rate
+        description: "Gross margin as a share of net revenue."
+        meta:
+          glossary_term: GrossMarginRate
+      - name: refunded_amount
+        description: "Refunds whose money left the shop on the day, whenever the order was placed."
+        meta:
+          glossary_term: RefundedAmount
+
+  - name: payment_reconciliation
+    description: "Payment attempts per day and method: what was captured, declined and refunded."
+    meta:
+      domain: finance
+      owner: finance
+    columns:
+      - name: reconciliation_key
+        description: "Primary key: date and payment method joined by a bar."
+        data_tests:
+          - unique
+          - not_null
+      - name: payment_date
+        description: "Calendar day of the attempts, in UTC."
+      - name: payment_method
+        description: "How the customers paid."
+        meta:
+          glossary_term: PaymentMethod
+      - name: payment_attempts
+        description: "Attempts made."
+      - name: successful_payments
+        description: "Attempts that were not declined."
+      - name: failed_payments
+        description: "Attempts that were declined."
+      - name: payment_failure_rate
+        description: "Declined attempts as a share of attempts."
+        meta:
+          glossary_term: PaymentFailureRate
+      - name: captured_amount
+        description: "Amount of the successful attempts."
+      - name: refunded_amount
+        description: "Refunds completed so far against those payments."
+        meta:
+          glossary_term: RefundedAmount
+      - name: net_amount
+        description: "Captured amount minus refunds."
+
+  - name: support_overview_weekly
+    description: "Support requests per week they were opened and category: volume, speed and satisfaction."
+    meta:
+      domain: service
+      owner: customer-support
+    columns:
+      - name: support_key
+        description: "Primary key: week and category joined by a bar."
+        data_tests:
+          - unique
+          - not_null
+      - name: week_start
+        description: "Monday of the week."
+      - name: ticket_category
+        description: "What the requests were about."
+      - name: tickets_opened
+        description: "Requests opened in the week."
+      - name: tickets_resolved
+        description: "Of those, requests resolved so far."
+      - name: tickets_open
+        description: "Of those, requests still open."
+      - name: average_hours_to_first_response
+        description: "Average hours to the first reply."
+        meta:
+          glossary_term: FirstResponseTime
+      - name: average_hours_to_resolution
+        description: "Average hours to resolution."
+        meta:
+          glossary_term: ResolutionTime
+      - name: survey_responses
+        description: "Customers who rated the support."
+      - name: average_satisfaction
+        description: "Average rating, 1 to 5."
+        meta:
+          glossary_term: CustomerSatisfaction
+
+  - name: product_ratings
+    description: "Published reviews per product. Products without a published review are not listed."
+    meta:
+      domain: service
+      owner: customer-support
+    columns:
+      - name: product_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+      - name: sku
+        description: "Stock keeping unit."
+      - name: product_name
+        description: "Product name."
+      - name: category_name
+        description: "Category the product is listed in."
+      - name: brand_name
+        description: "Brand of the product."
+      - name: review_count
+        description: "Published reviews."
+      - name: average_rating
+        description: "Average stars."
+        meta:
+          glossary_term: AverageRating
+      - name: five_star_share
+        description: "Share of reviews with 5 stars."
+      - name: low_rating_share
+        description: "Share of reviews with 1 or 2 stars."
+      - name: last_reviewed_at
+        description: "When the most recent review was written."
+
+  - name: kpi_daily
+    description: "One row per day with the figures management looks at first. Each figure is taken from the mart that owns it."
+    meta:
+      domain: finance
+      owner: finance
+    columns:
+      - name: date_day
+        description: "The day. Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: orders
+        description: "Orders placed."
+      - name: completed_orders
+        description: "Orders that are paid, shipped or delivered."
+        meta:
+          glossary_term: CompletedOrder
+      - name: net_revenue
+        description: "Goods after discounts on completed orders."
+        meta:
+          glossary_term: NetRevenue
+        data_tests:
+          - not_null
+      - name: average_order_value
+        description: "Net revenue per completed order."
+        meta:
+          glossary_term: AverageOrderValue
+      - name: gross_margin
+        description: "Net revenue minus cost of goods."
+        meta:
+          glossary_term: GrossMargin
+      - name: gross_margin_rate
+        description: "Gross margin as a share of net revenue."
+        meta:
+          glossary_term: GrossMarginRate
+      - name: refunded_amount
+        description: "Refunds paid out on the day."
+        meta:
+          glossary_term: RefundedAmount
+      - name: buying_customers
+        description: "Different customers with a completed order."
+        meta:
+          glossary_term: BuyingCustomers
+      - name: new_customers
+        description: "Customers whose first ever order was placed on the day."
+        meta:
+          glossary_term: NewCustomers
+      - name: cart_conversion_rate
+        description: "Share of the carts started on the day that became orders."
+        meta:
+          glossary_term: CartConversionRate
+      - name: parcels_delivered
+        description: "Parcels delivered on the day."
+      - name: on_time_delivery_rate
+        description: "Share of those delivered on or before the promised date."
+        meta:
+          glossary_term: OnTimeDeliveryRate
+      - name: returns_requested
+        description: "Returns customers asked for on the day."
+      - name: tickets_opened
+        description: "Support requests opened on the day."
+      - name: average_satisfaction
+        description: "Average support rating for those requests, 1 to 5."
+        meta:
+          glossary_term: CustomerSatisfaction

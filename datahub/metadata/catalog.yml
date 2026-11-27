@@ -1,0 +1,192 @@
+# Who owns what in the catalog, and how the data is grouped.
+#
+# Loaded into DataHub by datahub/enrich_catalog.py, which the catalog_datahub
+# DAG runs. Everything here is about the source tables and their copies in
+# bronze and silver. The gold and marts models carry their own owner, domain
+# and glossary links in the dbt .yml files, next to their definitions.
+#
+# The company is invented: the teams and people below exist only so that the
+# catalog reads like a real one.
+
+# ---------------------------------------------------------------- domains
+# One per business area. Every table belongs to exactly one.
+domains:
+  reference:
+    name: Reference
+    description: Lists that rarely change and that every other area uses, such as countries and the calendar.
+  catalogue:
+    name: Catalogue
+    description: What the shop sells. Products, categories, brands and prices.
+  customers:
+    name: Customers
+    description: Who buys. Accounts, addresses, segments and customer analytics.
+  marketing:
+    name: Marketing
+    description: How the shop wins orders. Promotions and cart conversion.
+  sales:
+    name: Sales
+    description: Orders and their lines, from the cart to the completed sale.
+  fulfilment:
+    name: Fulfilment
+    description: Getting orders to customers and goods back. Warehouses, carriers, shipments and returns.
+  inventory-procurement:
+    name: Inventory and Procurement
+    description: What is on the shelves and how it gets there. Stock, stock movements, suppliers and purchase orders.
+  service:
+    name: Service
+    description: What customers say and how the shop answers. Reviews and support tickets.
+  finance:
+    name: Finance
+    description: Money in and money out. Payments, refunds, revenue and margin.
+
+# ------------------------------------------------------------------ teams
+# DataHub groups. `owns` says which tables a team is the owner of.
+teams:
+  shop-engineering:
+    name: Shop Engineering
+    description: Builds and runs the shop application. Owns the source database.
+  data-platform:
+    name: Data Platform
+    description: Runs the lakehouse and its pipelines. Owns the bronze and silver tables.
+  analytics-engineering:
+    name: Analytics Engineering
+    description: Models the data. Owns the gold tables and the glossary.
+  sales-analytics:
+    name: Sales Analytics
+    description: Reports on orders, products and categories.
+  customer-insights:
+    name: Customer Insights
+    description: Studies who the customers are and how they behave over time.
+  growth-marketing:
+    name: Growth Marketing
+    description: Runs promotions and works on cart conversion.
+  operations:
+    name: Operations
+    description: Runs the warehouses and manages the carriers.
+  supply-chain:
+    name: Supply Chain
+    description: Plans stock and buys from suppliers.
+  finance:
+    name: Finance
+    description: Reports revenue and margin, and reconciles payments.
+  customer-support:
+    name: Customer Support
+    description: Answers customers and moderates reviews.
+
+# ----------------------------------------------------------------- people
+# Invented. The first person listed for a team leads it.
+people:
+  maya.ortiz: {name: Maya Ortiz, title: Head of Data, team: data-platform}
+  tomas.lindqvist: {name: Tomas Lindqvist, title: Data Platform Engineer, team: data-platform}
+  ines.caldera: {name: Ines Caldera, title: Analytics Engineering Lead, team: analytics-engineering}
+  kofi.asante: {name: Kofi Asante, title: Analytics Engineer, team: analytics-engineering}
+  hana.sato: {name: Hana Sato, title: Engineering Manager, team: shop-engineering}
+  leo.brandt: {name: Leo Brandt, title: Backend Engineer, team: shop-engineering}
+  priya.raman: {name: Priya Raman, title: Sales Analyst, team: sales-analytics}
+  nadia.haddad: {name: Nadia Haddad, title: Customer Insights Analyst, team: customer-insights}
+  jonas.weber: {name: Jonas Weber, title: Growth Marketing Manager, team: growth-marketing}
+  aroha.ngata: {name: Aroha Ngata, title: Operations Manager, team: operations}
+  mateo.rivas: {name: Mateo Rivas, title: Supply Chain Planner, team: supply-chain}
+  claire.dumont: {name: Claire Dumont, title: Finance Controller, team: finance}
+  sipho.dube: {name: Sipho Dube, title: Support Team Lead, team: customer-support}
+
+# ------------------------------------------------------------------- tags
+tags:
+  pii: Personal data. Handle according to the privacy policy and do not copy into marts.
+  bronze: Raw layer. Rows as they arrived, append-only.
+  silver: Clean layer. One typed row per primary key, with deleted rows flagged.
+  gold: Modelled layer. Dimensions and facts shared across the company.
+  marts: Datasets shaped for one team or question.
+  cdc: Loaded by change data capture, minutes behind the source.
+  batch: Loaded by the hourly batch.
+
+# ---------------------------------------------------------- source tables
+# The domain of each table of the shop database. Its bronze and silver copies
+# and its Kafka topic get the same domain.
+source_tables:
+  countries: reference
+  categories: catalogue
+  brands: catalogue
+  suppliers: inventory-procurement
+  products: catalogue
+  product_price_history: catalogue
+  customers: customers
+  customer_addresses: customers
+  promotions: marketing
+  carts: sales
+  cart_items: sales
+  orders: sales
+  order_items: sales
+  order_status_history: sales
+  payments: finance
+  refunds: finance
+  warehouses: fulfilment
+  carriers: fulfilment
+  shipments: fulfilment
+  returns: fulfilment
+  return_items: fulfilment
+  inventory_levels: inventory-procurement
+  inventory_movements: inventory-procurement
+  purchase_orders: inventory-procurement
+  purchase_order_items: inventory-procurement
+  product_reviews: service
+  support_tickets: service
+
+# The glossary term a table stands for, where it stands for one. Shown on the
+# source table and on its silver copy.
+table_terms:
+  customers: Customer
+  products: Product
+  carts: Cart
+  orders: Order
+  order_items: OrderLine
+  payments: Payment
+  refunds: Refund
+  shipments: Shipment
+  returns: Return
+  warehouses: Warehouse
+  carriers: Carrier
+  suppliers: Supplier
+  purchase_orders: PurchaseOrder
+  inventory_movements: StockMovement
+  promotions: Promotion
+  product_reviews: Review
+  support_tickets: SupportTicket
+
+# Columns that hold personal data, tagged pii in the source and in silver.
+pii_columns:
+  customers: [email, full_name, phone]
+  customer_addresses: [line1, postal_code]
+
+# Glossary terms for columns of the source tables, as table.column: term id.
+# The silver copy of the column gets the same term.
+column_terms:
+  customers.segment: CustomerSegment
+  customers.signup_channel: SignupChannel
+  countries.region: SalesRegion
+  products.sku: SKU
+  products.unit_price: ListPrice
+  products.unit_cost: UnitCost
+  products.category_id: Category
+  products.brand_id: Brand
+  categories.parent_category_id: Department
+  promotions.code: Promotion
+  orders.status: OrderStatus
+  orders.channel: SalesChannel
+  orders.discount_amount: Discount
+  order_status_history.status: OrderStatus
+  carts.status: Cart
+  payments.method: PaymentMethod
+  refunds.amount: RefundedAmount
+  shipments.carrier_id: Carrier
+  shipments.promised_delivery_date: PromisedDeliveryDate
+  shipments.warehouse_id: Warehouse
+  returns.reason: ReturnReason
+  inventory_levels.quantity_on_hand: StockOnHand
+  inventory_levels.quantity_reserved: ReservedStock
+  inventory_levels.reorder_point: ReorderPoint
+  inventory_movements.movement_type: StockMovement
+  purchase_orders.supplier_id: Supplier
+  suppliers.lead_time_days: SupplierLeadTime
+  product_reviews.rating: AverageRating
+  support_tickets.satisfaction_score: CustomerSatisfaction

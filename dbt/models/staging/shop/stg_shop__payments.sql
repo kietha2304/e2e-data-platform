@@ -1,9 +1,10 @@
-select
+SELECT
     payment_id,
     order_id,
-    method as payment_method,
+    method AS payment_method,
     amount,
-    status as payment_status,
-    paid_at
-from {{ source('silver_shop', 'payments') }}
-where not _is_deleted
+    status AS payment_status,
+    paid_at,
+    created_at AS attempted_at
+FROM {{ source('silver_shop', 'payments') }}
+WHERE NOT _is_deleted

@@ -1,9 +1,13 @@
 """Gold layer: dbt builds the gold and marts tables from silver and tests them.
 
-Cosmos renders the dbt project as Airflow tasks. Every model gets a `run` task
-followed by a `test` task, wired in dbt's own dependency order, so a failing
-model or test shows up on its own and can be retried on its own. Models that
-depend on it wait.
+Cosmos renders the dbt project as Airflow tasks. Every model gets one task that
+builds it and runs its own tests, wired in dbt's own dependency order, so a
+failing model shows up on its own and can be retried on its own. Models that
+depend on it wait. A test that compares two models gets a task of its own.
+
+Model and tests share a task because of what a task costs: with a task each,
+the 40 models made 108 tasks and a run took 22 minutes, most of it the gaps
+between tasks.
 
 Runs once a source's batch tables and its CDC tables have both been refreshed
 since the last run. CDC refreshes every few minutes and batch hourly, so in
@@ -39,31 +43,37 @@ batch load.
 
 | Task | What it does |
 |---|---|
-| `dbt.<model>.run` | Builds one model as an Iceberg table |
-| `dbt.<model>.test` | Runs that model's own checks (unique, not null, accepted values) |
+| `dbt.<model>_model_build` | Builds one model as an Iceberg table, then runs that model's own checks (unique, not null, accepted values). The six largest facts are updated in place: only the rows that changed are recomputed |
 | `dbt.relationships_..._test` | A check that compares two models, run once both are built |
 | `dbt_docs` | Publishes the model catalog and this run's test results for DataHub |
 
 The tasks follow dbt's dependency order: a model waits for the models it reads
-from, and for their tests. When `dbt_docs` finishes, `catalog_datahub` starts.
+from, and they count as done only once their checks have passed. When
+`dbt_docs` finishes, `catalog_datahub` starts.
 
-**Warnings that are expected:** the two checks between facts and dimensions
-(`fct_orders` to `dim_customers`, `fct_order_items` to `dim_products`) warn
-rather than fail. Orders arrive by CDC within minutes; a new customer or
-product arrives with the hourly batch, so a few rows can be early.
+**Warnings that are expected:** the checks from a fact loaded by CDC to a
+dimension loaded by the hourly batch warn rather than fail: `fct_orders` to
+`dim_customers` and `dim_promotions`, and `fct_order_items` and
+`fct_inventory_levels` to `dim_products`. Orders arrive within minutes; a new
+customer, product or promotion arrives with the next batch, so a few rows can
+be early.
 
 **To add a model:** add the `.sql` file under `dbt/models`. Its tasks appear
 here on their own.
 
-**Safe to re-run:** yes. Every model is rebuilt in full.
+**Safe to re-run:** yes. Most models are rebuilt in full. The six largest facts
+(orders, order lines, payments, shipments, carts, stock movements) merge the
+rows that changed since their last run, and re-running merges the same rows
+again. To rebuild one of them from scratch: `dbt run --full-refresh --select <model>`.
 """
 
 MODEL_TASK_DOC = """
 One dbt command, run by Cosmos against the Spark SQL endpoint. The task id names
 the model:
 
-- `<model>.run` builds the model's table (`dbt run --select <model>`).
-- `<model>.test` runs the checks defined for that model.
+- `<model>_model_build` builds the model's table and then runs the checks defined for
+  that model (`dbt build --select <model>`). If a check fails the task fails,
+  with the table already rebuilt.
 - `relationships_..._test` runs one check that spans two models.
 
 What each model contains is described in `dbt/models/gold/_gold__models.yml`
@@ -144,8 +154,8 @@ with DAG(
             # Staging models are ephemeral: they are compiled into the models
             # below and have nothing of their own to run.
             select=["path:models/gold", "path:models/marts"],
-            # A model's tests run right after it, before anything that uses it.
-            test_behavior=TestBehavior.AFTER_EACH,
+            # A model's tests run in the model's own task, before anything that uses it.
+            test_behavior=TestBehavior.BUILD,
             # A test that spans two models (a relationship) gets its own task
             # after both, instead of running once with each of them.
             should_detach_multiple_parents_tests=True,
@@ -156,14 +166,21 @@ with DAG(
         operator_args={
             # dbt queries run on the Spark cluster, so they share its one slot.
             "pool": SPARK_POOL,
+            # Ahead of ingestion tasks waiting for the slot, so that a dbt run
+            # goes through in one piece. Switching between dbt and a Spark job
+            # costs up to two minutes each way, while the cluster's one executor
+            # changes hands.
+            "priority_weight": 10,
+            "weight_rule": "absolute",
             "callback": keep_run_results,
-            # A failed test is not transient, so one retry is enough.
-            "retries": 1,
+            # A failed test is not transient, but the SQL endpoint restarting its
+            # Spark application is, and it can take a task with it.
+            "retries": 2,
             "doc_md": MODEL_TASK_DOC,
         },
     )
 
-    @task(pool=SPARK_POOL, outlets=[GOLD_ASSET], doc_md=DOCS_TASK_DOC)
+    @task(pool=SPARK_POOL, priority_weight=10, weight_rule="absolute", outlets=[GOLD_ASSET], doc_md=DOCS_TASK_DOC)
     def dbt_docs(run_id: str | None = None) -> None:
         """Publish what DataHub ingests: manifest.json, catalog.json and the
         test results of this run."""

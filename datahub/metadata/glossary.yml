@@ -1,0 +1,479 @@
+# The business glossary: what the shop's words and numbers mean.
+#
+# Loaded into DataHub by the `glossary` task of the catalog_datahub DAG
+# (recipe: datahub/recipes/glossary.yml). The format is DataHub's own.
+#
+# A term's `id` is what links it to data: a dbt column with
+# `meta: {glossary_term: NetRevenue}` shows up in DataHub under Net Revenue, and
+# datahub/metadata/catalog.yml does the same for columns of the source tables.
+# Keep ids stable; change names and descriptions freely.
+#
+# The Metrics group holds the numbers the business steers by. Each says how it
+# is calculated and which mart column carries it, so there is one definition.
+
+version: "1"
+source: DataHub
+owners:
+  groups:
+    - analytics-engineering
+
+nodes:
+  # ------------------------------------------------------------------ Sales
+  - name: Sales
+    id: Sales
+    description: Orders and what leads up to them.
+    terms:
+      - name: Order
+        id: Order
+        description: A customer's request to buy one or more products, placed on the web, in the app or on the marketplace.
+      - name: Order Status
+        id: OrderStatus
+        description: >-
+          Where an order is in its life: pending (placed, not paid), paid, shipped, delivered or cancelled.
+          An unpaid order the customer walks away from is deleted, not cancelled.
+      - name: Completed Order
+        id: CompletedOrder
+        description: >-
+          An order that is paid, shipped or delivered. Only completed orders count towards revenue, units
+          and customer figures; pending and cancelled orders do not.
+      - name: Order Line
+        id: OrderLine
+        description: One product on an order, with the quantity and the price of one unit at the time.
+      - name: Sales Channel
+        id: SalesChannel
+        description: Where an order was placed. web, mobile_app or marketplace.
+      - name: Cart
+        id: Cart
+        description: >-
+          The products a customer has picked before checking out. The application deletes carts after 30
+          days; the lakehouse keeps them.
+      - name: Abandoned Cart
+        id: AbandonedCart
+        description: A cart left for a day without being checked out.
+        related_terms: [Cart]
+
+  # -------------------------------------------------------------- Customers
+  - name: Customers
+    id: Customers
+    description: Who buys, and how they are grouped.
+    terms:
+      - name: Customer
+        id: Customer
+        description: A person or company with an account in the shop. An account can be closed; it is never deleted.
+      - name: Customer Segment
+        id: CustomerSegment
+        description: consumer for private buyers, business for company accounts.
+      - name: Sign-up Channel
+        id: SignupChannel
+        description: How a customer first reached the shop. organic, paid_search, social, referral or email.
+      - name: Sales Region
+        id: SalesRegion
+        description: The part of the world a country belongs to for reporting. AMER, EMEA or APAC.
+      - name: Lifecycle Stage
+        id: LifecycleStage
+        description: >-
+          Where a customer stands today: never ordered; new (fewer than 2 completed orders); repeat (2 to 5);
+          loyal (6 or more); lapsed (no order in 90 days).
+      - name: RFM Segment
+        id: RFMSegment
+        description: >-
+          A grouping of buyers by how recently they ordered, how often, and how much they spent, each scored
+          1 to 5: champions, loyal, new or promising, at risk, hibernating, needs attention.
+      - name: Cohort
+        id: Cohort
+        description: The customers whose first completed order fell in the same month. Retention is followed per cohort.
+
+  # -------------------------------------------------------------- Catalogue
+  - name: Catalogue
+    id: Catalogue
+    description: What the shop sells.
+    terms:
+      - name: Product
+        id: Product
+        description: Something the shop sells. A product is retired, never deleted.
+      - name: SKU
+        id: SKU
+        description: Stock keeping unit. The code the warehouse and suppliers use for a product; unique per product.
+      - name: Category
+        id: Category
+        description: The group a product is listed in, for example Headphones. Every category belongs to one department.
+      - name: Department
+        id: Department
+        description: The top level of the catalogue, for example Electronics. There are twelve.
+        related_terms: [Category]
+      - name: Brand
+        id: Brand
+        description: The name a product is sold under. All products of a brand come from the same supplier.
+      - name: List Price
+        id: ListPrice
+        description: The current price of one unit, in USD, before discounts and tax.
+      - name: Unit Cost
+        id: UnitCost
+        description: What the shop pays the supplier for one unit, in USD.
+
+  # -------------------------------------------------------------- Marketing
+  - name: Marketing
+    id: Marketing
+    description: How the shop wins orders.
+    terms:
+      - name: Promotion
+        id: Promotion
+        description: >-
+          A code a customer can enter at checkout. It takes a percentage or a fixed amount off the goods, or
+          waives the shipping fee, and may require a minimum order amount.
+      - name: Discount
+        id: Discount
+        description: The amount a promotion takes off the goods on an order. Shipping and tax are not discounted.
+        related_terms: [Promotion]
+
+  # ------------------------------------------------------------- Fulfilment
+  - name: Fulfilment
+    id: Fulfilment
+    description: Getting orders to customers, and goods back.
+    terms:
+      - name: Shipment
+        id: Shipment
+        description: A parcel sent to a customer. Most orders ship in one parcel, some in two.
+      - name: Warehouse
+        id: Warehouse
+        description: A fulfilment centre that holds stock and ships orders. Each serves the countries nearest to it.
+      - name: Carrier
+        id: Carrier
+        description: A delivery company. Each promises a number of days between collecting a parcel and delivering it.
+      - name: Promised Delivery Date
+        id: PromisedDeliveryDate
+        description: >-
+          The date the customer is told the parcel will arrive: two days to pack from payment, plus the
+          carrier's promised delivery days.
+      - name: Return
+        id: Return
+        description: A customer's request to send goods back. It is approved or rejected, received, then refunded.
+      - name: Return Reason
+        id: ReturnReason
+        description: Why the customer sends goods back. damaged, wrong_item, not_as_described, changed_mind or arrived_late.
+        related_terms: [Return]
+
+  # ------------------------------------------------ Inventory and procurement
+  - name: Inventory and Procurement
+    id: InventoryAndProcurement
+    description: What is on the shelves and how it gets there.
+    terms:
+      - name: Stock on Hand
+        id: StockOnHand
+        description: Units physically in a warehouse. It always equals the sum of the stock movements.
+      - name: Reserved Stock
+        id: ReservedStock
+        description: Units promised to paid orders that have not shipped yet.
+        related_terms: [StockOnHand]
+      - name: Reorder Point
+        id: ReorderPoint
+        description: The stock level at which a product is bought again.
+      - name: Stock Movement
+        id: StockMovement
+        description: >-
+          One change of stock in a warehouse: a purchase receipt (in), a sale (out), a return (in) or a
+          correction after a stock count.
+      - name: Purchase Order
+        id: PurchaseOrder
+        description: An order the shop places with a supplier to restock a warehouse.
+      - name: Supplier
+        id: Supplier
+        description: A company the shop buys stock from.
+
+  # ---------------------------------------------------------------- Service
+  - name: Service
+    id: Service
+    description: What customers say, and how the shop answers.
+    terms:
+      - name: Review
+        id: Review
+        description: A customer's rating of a product they bought, 1 to 5 stars, with a text. Only published reviews count.
+      - name: Support Ticket
+        id: SupportTicket
+        description: A request a customer sends to support by email, chat or phone.
+
+  # ---------------------------------------------------------------- Finance
+  - name: Finance
+    id: Finance
+    description: Money in and money out.
+    terms:
+      - name: Payment
+        id: Payment
+        description: One attempt to pay for an order. A declined attempt is kept, and a retry is a new payment.
+      - name: Payment Method
+        id: PaymentMethod
+        description: How the customer pays. card, bank_transfer, wallet or cash_on_delivery.
+        related_terms: [Payment]
+      - name: Refund
+        id: Refund
+        description: >-
+          Money paid back to a customer against a payment: after a cancellation, a return, a damaged parcel
+          or as a gesture.
+        related_terms: [Payment]
+
+  # ---------------------------------------------------------------- Metrics
+  - name: Metrics
+    id: Metrics
+    description: >-
+      The numbers the business steers by. Each metric has one definition, here, and one mart column that
+      carries it. All money is in USD.
+    terms:
+      - name: Gross Revenue
+        id: GrossRevenue
+        description: The value of the goods on completed orders at their price, before discounts, shipping and tax.
+        owners: {groups: [finance]}
+        related_terms: [CompletedOrder]
+        custom_properties:
+          formula: sum of quantity x unit price over the lines of completed orders
+          unit: USD
+          reported_in: marts.daily_sales.gross_revenue
+      - name: Net Revenue
+        id: NetRevenue
+        description: >-
+          The value of the goods on completed orders after promotion discounts. Excludes shipping and tax.
+          This is the revenue figure used everywhere unless another is named.
+        owners: {groups: [finance]}
+        related_terms: [GrossRevenue, Discount, CompletedOrder]
+        custom_properties:
+          formula: gross revenue - discounts
+          unit: USD
+          reported_in: marts.daily_sales.net_revenue
+      - name: Average Order Value
+        id: AverageOrderValue
+        description: What a completed order is worth on average.
+        owners: {groups: [sales-analytics]}
+        related_terms: [NetRevenue]
+        custom_properties:
+          formula: net revenue / completed orders
+          unit: USD
+          reported_in: marts.daily_sales.average_order_value
+      - name: Units Sold
+        id: UnitsSold
+        description: Units on the lines of completed orders.
+        owners: {groups: [sales-analytics]}
+        custom_properties:
+          formula: sum of quantity over the lines of completed orders
+          unit: units
+          reported_in: marts.daily_sales.units_sold
+      - name: Cost of Goods Sold
+        id: CostOfGoodsSold
+        description: What the shop paid its suppliers for the units it sold.
+        owners: {groups: [finance]}
+        related_terms: [UnitCost]
+        custom_properties:
+          formula: sum of quantity x unit cost over the lines of completed orders
+          unit: USD
+          reported_in: marts.revenue_and_margin_daily.cost_of_goods
+      - name: Gross Margin
+        id: GrossMargin
+        description: What is left of net revenue after paying for the goods.
+        owners: {groups: [finance]}
+        related_terms: [NetRevenue, CostOfGoodsSold]
+        custom_properties:
+          formula: net revenue - cost of goods sold
+          unit: USD
+          reported_in: marts.revenue_and_margin_daily.gross_margin
+      - name: Gross Margin Rate
+        id: GrossMarginRate
+        description: Gross margin as a share of net revenue.
+        owners: {groups: [finance]}
+        related_terms: [GrossMargin]
+        custom_properties:
+          formula: gross margin / net revenue
+          unit: share (0 to 1)
+          reported_in: marts.revenue_and_margin_daily.gross_margin_rate
+      - name: Refunded Amount
+        id: RefundedAmount
+        description: Money paid back to customers. Only completed refunds count.
+        owners: {groups: [finance]}
+        related_terms: [Refund]
+        custom_properties:
+          formula: sum of the amount of completed refunds
+          unit: USD
+          reported_in: marts.revenue_and_margin_daily.refunded_amount
+      - name: Discount Rate
+        id: DiscountRate
+        description: How much of the price of the goods a promotion gave away.
+        owners: {groups: [growth-marketing]}
+        related_terms: [Discount]
+        custom_properties:
+          formula: discount given / gross revenue
+          unit: share (0 to 1)
+          reported_in: marts.promotion_performance.discount_rate
+      - name: Buying Customers
+        id: BuyingCustomers
+        description: Different customers with at least one completed order in the period.
+        owners: {groups: [customer-insights]}
+        custom_properties:
+          formula: count of distinct customers over completed orders
+          unit: customers
+          reported_in: marts.daily_sales.buying_customers
+      - name: New Customers
+        id: NewCustomers
+        description: Customers whose first ever order falls in the period.
+        owners: {groups: [customer-insights]}
+        custom_properties:
+          formula: count of completed orders that are the customer's first
+          unit: customers
+          reported_in: marts.daily_sales.new_customers
+      - name: Customer Lifetime Value
+        id: CustomerLifetimeValue
+        description: The net revenue a customer has brought in so far. It looks back only; it is not a forecast.
+        owners: {groups: [customer-insights]}
+        related_terms: [NetRevenue]
+        custom_properties:
+          formula: sum of net revenue over the customer's completed orders
+          unit: USD
+          reported_in: marts.customer_360.lifetime_revenue
+      - name: Retention Rate
+        id: RetentionRate
+        description: The share of a cohort that orders again a given number of months after its first order.
+        owners: {groups: [customer-insights]}
+        related_terms: [Cohort]
+        custom_properties:
+          formula: customers of the cohort with a completed order in the month / cohort size
+          unit: share (0 to 1)
+          reported_in: marts.customer_cohort_retention.retention_rate
+      - name: Cart Conversion Rate
+        id: CartConversionRate
+        description: The share of carts that become an order.
+        owners: {groups: [growth-marketing]}
+        related_terms: [Cart]
+        custom_properties:
+          formula: converted carts / carts started
+          unit: share (0 to 1)
+          reported_in: marts.cart_conversion_daily.cart_conversion_rate
+      - name: Cart Abandonment Rate
+        id: CartAbandonmentRate
+        description: The share of carts left for a day without being checked out.
+        owners: {groups: [growth-marketing]}
+        related_terms: [AbandonedCart]
+        custom_properties:
+          formula: abandoned carts / carts started
+          unit: share (0 to 1)
+          reported_in: marts.cart_conversion_daily.cart_abandonment_rate
+      - name: On-time Delivery Rate
+        id: OnTimeDeliveryRate
+        description: The share of delivered parcels that arrived on or before the promised delivery date.
+        owners: {groups: [operations]}
+        related_terms: [PromisedDeliveryDate]
+        custom_properties:
+          formula: parcels delivered on or before the promised date / parcels delivered
+          unit: share (0 to 1)
+          reported_in: marts.fulfilment_daily.on_time_delivery_rate
+      - name: Days to Ship
+        id: DaysToShip
+        description: How long the warehouse takes from the packing request, made when the order is paid, to handing the parcel to the carrier.
+        owners: {groups: [operations]}
+        custom_properties:
+          formula: average of shipped at - requested at
+          unit: days
+          reported_in: marts.fulfilment_daily.average_days_to_ship
+      - name: Days in Transit
+        id: DaysInTransit
+        description: How long the carrier takes from collecting a parcel to delivering it.
+        owners: {groups: [operations]}
+        related_terms: [Carrier]
+        custom_properties:
+          formula: average of delivered at - shipped at
+          unit: days
+          reported_in: marts.carrier_scorecard.average_days_in_transit
+      - name: Return Rate
+        id: ReturnRate
+        description: The share of units sold that customers sent back. Rejected returns are left out.
+        owners: {groups: [operations]}
+        related_terms: [Return]
+        custom_properties:
+          formula: units returned / units sold
+          unit: share (0 to 1)
+          reported_in: marts.category_performance.return_rate
+      - name: Stock Value
+        id: StockValue
+        description: What the stock on hand cost.
+        owners: {groups: [supply-chain]}
+        related_terms: [StockOnHand, UnitCost]
+        custom_properties:
+          formula: sum of units on hand x unit cost
+          unit: USD
+          reported_in: marts.inventory_health.stock_value
+      - name: Days of Cover
+        id: DaysOfCover
+        description: How long the stock on hand lasts if it keeps selling as it did over the last 30 days.
+        owners: {groups: [supply-chain]}
+        related_terms: [StockOnHand]
+        custom_properties:
+          formula: units on hand / (units shipped in the last 30 days / 30)
+          unit: days
+          reported_in: marts.inventory_health.days_of_cover
+      - name: Supplier Fill Rate
+        id: SupplierFillRate
+        description: The share of the units ordered from a supplier that actually arrived.
+        owners: {groups: [supply-chain]}
+        related_terms: [PurchaseOrder]
+        custom_properties:
+          formula: units received / units ordered, over received purchase orders
+          unit: share (0 to 1)
+          reported_in: marts.supplier_scorecard.fill_rate
+      - name: Supplier Lead Time
+        id: SupplierLeadTime
+        description: Days between sending a purchase order and receiving the delivery. Suppliers quote one; this is what happened.
+        owners: {groups: [supply-chain]}
+        related_terms: [PurchaseOrder, Supplier]
+        custom_properties:
+          formula: average of received at - ordered at
+          unit: days
+          reported_in: marts.supplier_scorecard.average_lead_time_days
+      - name: Late Delivery Rate
+        id: LateDeliveryRate
+        description: The share of a supplier's deliveries that arrived after they were due.
+        owners: {groups: [supply-chain]}
+        related_terms: [SupplierLeadTime]
+        custom_properties:
+          formula: purchase orders received after the expected date / purchase orders received
+          unit: share (0 to 1)
+          reported_in: marts.supplier_scorecard.late_delivery_rate
+      - name: Payment Failure Rate
+        id: PaymentFailureRate
+        description: The share of payment attempts that were declined.
+        owners: {groups: [finance]}
+        related_terms: [Payment]
+        custom_properties:
+          formula: declined attempts / attempts
+          unit: share (0 to 1)
+          reported_in: marts.payment_reconciliation.payment_failure_rate
+      - name: First Response Time
+        id: FirstResponseTime
+        description: How long a customer waits for the first reply from support.
+        owners: {groups: [customer-support]}
+        related_terms: [SupportTicket]
+        custom_properties:
+          formula: average of first response at - opened at
+          unit: hours
+          reported_in: marts.support_overview_weekly.average_hours_to_first_response
+      - name: Resolution Time
+        id: ResolutionTime
+        description: How long it takes support to resolve a request.
+        owners: {groups: [customer-support]}
+        related_terms: [SupportTicket]
+        custom_properties:
+          formula: average of resolved at - opened at
+          unit: hours
+          reported_in: marts.support_overview_weekly.average_hours_to_resolution
+      - name: Customer Satisfaction
+        id: CustomerSatisfaction
+        description: How customers rate the support they got, 1 (worst) to 5 (best). Fewer than half answer the survey.
+        owners: {groups: [customer-support]}
+        related_terms: [SupportTicket]
+        custom_properties:
+          formula: average satisfaction score over answered surveys
+          unit: score (1 to 5)
+          reported_in: marts.support_overview_weekly.average_satisfaction
+      - name: Average Rating
+        id: AverageRating
+        description: The average number of stars in the published reviews of a product or category.
+        owners: {groups: [customer-support]}
+        related_terms: [Review]
+        custom_properties:
+          formula: average rating over published reviews
+          unit: stars (1 to 5)
+          reported_in: marts.product_ratings.average_rating

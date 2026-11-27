@@ -136,6 +136,9 @@ services:
       # Impact-analysis results are cached for a day by default, which hides
       # lineage that was ingested since. Five minutes keeps them current.
       CACHE_SEARCH_LINEAGE_TTL_SECONDS: "300"
+      # Shows the Relationships tab: how tables join, as declared by the source's
+      # foreign keys and the dbt relationship tests (datahub/enrich_catalog.py).
+      ER_MODEL_RELATIONSHIP_FEATURE_ENABLED: "true"
       THEME_V2_DEFAULT: "true"
       SHOW_HOME_PAGE_REDESIGN: "true"
       SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN: "true"

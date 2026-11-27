@@ -9,6 +9,9 @@ macro-paths: [macros]
 models:
   edp:
     +file_format: iceberg
+    # Write each model's description into its table, so SQL clients show it too.
+    +persist_docs:
+      relation: true
     # Staging models are compiled into the models that use them; they create
     # nothing in the lakehouse. Query the silver tables directly instead.
     staging:

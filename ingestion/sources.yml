@@ -13,6 +13,14 @@
 #     A cdc table must also be in the source database's publication:
 #       ALTER PUBLICATION edp_cdc ADD TABLE <table>;
 #
+# Large tables
+#   partition_by splits the silver table by a time column: days(<column>) or
+#   months(<column>). Set it on any table with more than a few hundred thousand
+#   rows. A merge rewrites every data file it touches, so without it each run
+#   rewrites the whole table. Use days for rows that keep changing after they
+#   are created, months for rows that are only ever added. The column must
+#   never change once a row exists.
+#
 # Table names in the lakehouse
 #   bronze.<source>_<table>        batch tables
 #   bronze.<source>_<table>_cdc    cdc tables (raw change events)
@@ -40,25 +48,98 @@ sources:
       slot_name: edp_shop
 
     tables:
+      # ---- Reference: small, changed by hand, reloaded in full
       countries:
         primary_key: [country_code]
+      categories:
+        primary_key: [category_id]
+      brands:
+        primary_key: [brand_id]
+      warehouses:
+        primary_key: [warehouse_id]
+      carriers:
+        primary_key: [carrier_id]
 
-      customers:
-        primary_key: [customer_id]
+      # ---- Catalogue, customers, marketing: master data with updated_at
+      suppliers:
+        primary_key: [supplier_id]
         watermark_column: updated_at
-
       products:
         primary_key: [product_id]
         watermark_column: updated_at
+      product_price_history:
+        primary_key: [price_change_id]
+        watermark_column: changed_at
+      customers:
+        primary_key: [customer_id]
+        watermark_column: updated_at
+      customer_addresses:
+        primary_key: [address_id]
+        watermark_column: updated_at
+      promotions:
+        primary_key: [promotion_id]
+        watermark_column: updated_at
 
+      # ---- Sales: rows change state often and can be hard-deleted
+      carts:
+        primary_key: [cart_id]
+        method: cdc
+        partition_by: days(created_at)
+      cart_items:
+        primary_key: [cart_item_id]
+        method: cdc
+        partition_by: days(created_at)
       orders:
         primary_key: [order_id]
         method: cdc
-
+        partition_by: days(created_at)
       order_items:
         primary_key: [order_item_id]
         method: cdc
-
+        partition_by: days(created_at)
+      order_status_history:
+        primary_key: [status_change_id]
+        method: cdc
+        partition_by: days(changed_at)
       payments:
         primary_key: [payment_id]
         method: cdc
+        partition_by: days(created_at)
+      refunds:
+        primary_key: [refund_id]
+        method: cdc
+
+      # ---- Fulfilment
+      shipments:
+        primary_key: [shipment_id]
+        method: cdc
+        partition_by: days(created_at)
+      returns:
+        primary_key: [return_id]
+        method: cdc
+      return_items:
+        primary_key: [return_item_id]
+        method: cdc
+
+      # ---- Inventory and procurement
+      inventory_levels:
+        primary_key: [product_id, warehouse_id]
+        method: cdc
+      inventory_movements:
+        primary_key: [movement_id]
+        watermark_column: created_at
+        partition_by: months(created_at)
+      purchase_orders:
+        primary_key: [purchase_order_id]
+        watermark_column: updated_at
+      purchase_order_items:
+        primary_key: [purchase_order_item_id]
+        watermark_column: updated_at
+
+      # ---- Service
+      product_reviews:
+        primary_key: [review_id]
+        watermark_column: updated_at
+      support_tickets:
+        primary_key: [ticket_id]
+        watermark_column: updated_at

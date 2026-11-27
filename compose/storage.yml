@@ -33,7 +33,9 @@ services:
     mem_limit: 512m
     logging: *logging
 
-  # The source system. Logical replication is on so Debezium can read the WAL.
+  # The source system: the shop's database, generated on first start by the
+  # scripts in postgres/prod/init. Logical replication is on so Debezium can
+  # read the WAL.
   postgres-prod:
     image: postgres:${POSTGRES_VERSION}
     hostname: postgres-prod
@@ -48,10 +50,12 @@ services:
       CDC_DB_PASSWORD: ${CDC_DB_PASSWORD}
       APP_DB_USER: ${APP_DB_USER}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+      # Size of the generated shop. 1 is about a million orders and 15 million rows.
+      SEED_SCALE: ${SEED_SCALE:-1}
     command:
       - postgres
       - -c
-      - shared_buffers=64MB
+      - shared_buffers=256MB
       - -c
       - wal_level=logical
       - -c
@@ -69,12 +73,19 @@ services:
       - postgres-prod-data:/var/lib/postgresql
       - ../postgres/prod/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${PROD_PG_USER} -d ${PROD_PG_DB}"]
+      # Over TCP on purpose. While the init scripts load the data, Postgres
+      # listens on its socket only, so the service turns healthy when the
+      # seed is complete and not before.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${PROD_PG_USER} -d ${PROD_PG_DB}"]
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 20s
-    mem_limit: 384m
+      # Room for the seed, which takes about a minute at SEED_SCALE=1.
+      start_period: 15m
+    # Parallel queries on the large tables need more than Docker's 64 MB of shared memory.
+    shm_size: 512m
+    # Reached only while the seed runs; in normal use it stays near 300 MB.
+    mem_limit: 2g
     logging: *logging
 
   # Stands in for the application that writes to the source database. Every

@@ -1,85 +1,1123 @@
 version: 2
 
 models:
+  - name: dim_dates
+    description: "One row per calendar day, from 2022 to two months ahead."
+    meta:
+      domain: reference
+      owner: analytics-engineering
+    columns:
+      - name: date_day
+        description: "The day. Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: "Calendar year."
+      - name: quarter
+        description: "Quarter of the year, 1 to 4."
+      - name: month
+        description: "Month of the year, 1 to 12."
+      - name: month_name
+        description: "Name of the month in English."
+      - name: month_start
+        description: "First day of the month the day falls in."
+      - name: week_start
+        description: "Monday of the week the day falls in."
+      - name: day_of_week
+        description: "Day of the week, 1 (Monday) to 7 (Sunday)."
+      - name: day_name
+        description: "Name of the weekday in English."
+      - name: is_weekend
+        description: "True for Saturday and Sunday."
+
   - name: dim_customers
-    description: One row per customer, with the customer's country and region.
+    description: "One row per customer account, with the customer's country, region and city."
+    meta:
+      domain: customers
+      owner: analytics-engineering
     columns:
       - name: customer_id
-        description: Primary key.
-        data_tests: [unique, not_null]
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
       - name: email
-        data_tests: [not_null]
+        description: "Login and contact email address, in lower case. Personal data."
+        data_tests:
+          - not_null
+      - name: full_name
+        description: "Name the customer gave at sign-up. Personal data."
+      - name: phone
+        description: "Contact phone number, if given. Personal data."
       - name: segment
+        description: "consumer for private buyers, business for company accounts."
+        meta:
+          glossary_term: CustomerSegment
         data_tests:
           - accepted_values:
               arguments:
-                values: [consumer, business]
+                values: ["consumer", "business"]
+      - name: signup_channel
+        description: "How the customer first reached the shop."
+        meta:
+          glossary_term: SignupChannel
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["organic", "paid_search", "social", "referral", "email"]
+      - name: marketing_opt_in
+        description: "True if the customer agreed to receive marketing messages."
+      - name: is_active
+        description: "False once the account is closed."
+      - name: country_code
+        description: "Country the customer lives in."
       - name: country_name
-        description: Null only if the customer's country code is missing from the country list.
-        data_tests: [not_null]
-
-  - name: dim_products
-    description: One row per product in the catalogue.
-    columns:
-      - name: product_id
-        description: Primary key.
-        data_tests: [unique, not_null]
-      - name: sku
-        data_tests: [unique, not_null]
-
-  - name: fct_orders
-    description: >
-      One row per order, with its item totals and payment totals. Orders
-      deleted at the source are excluded.
-    columns:
-      - name: order_id
-        description: Primary key.
-        data_tests: [unique, not_null]
-      - name: customer_id
+        description: "Name of that country."
         data_tests:
           - not_null
-          # Orders arrive by CDC within minutes; a brand-new customer arrives
-          # with the hourly batch load. Until then the order has no matching
-          # customer here, so this warns instead of failing the build.
+      - name: region
+        description: "Sales region of that country: AMER, EMEA or APAC."
+        meta:
+          glossary_term: SalesRegion
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["AMER", "EMEA", "APAC"]
+      - name: city
+        description: "City of the customer's default address."
+      - name: customer_since
+        description: "When the customer signed up."
+      - name: signup_month
+        description: "First day of the month the customer signed up in."
+
+  - name: dim_categories
+    description: "One row per product category, with the department it belongs to."
+    meta:
+      domain: catalogue
+      owner: analytics-engineering
+    columns:
+      - name: category_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: category_name
+        description: "Name of the category."
+        meta:
+          glossary_term: Category
+        data_tests:
+          - not_null
+      - name: department_id
+        description: "Id of the department the category belongs to."
+      - name: department_name
+        description: "Name of that department."
+        meta:
+          glossary_term: Department
+        data_tests:
+          - not_null
+      - name: is_active
+        description: "False once the category is hidden from the shop."
+
+  - name: dim_products
+    description: "One row per product, with its category, department, brand, supplier, current list price and cost."
+    meta:
+      domain: catalogue
+      owner: analytics-engineering
+    columns:
+      - name: product_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: sku
+        description: "Stock keeping unit: the code the warehouse and suppliers use for the product."
+        meta:
+          glossary_term: SKU
+        data_tests:
+          - unique
+          - not_null
+      - name: product_name
+        description: "Product name shown to customers."
+        data_tests:
+          - not_null
+      - name: category_id
+        description: "The category the product is listed in."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_categories')
+                field: category_id
+      - name: category_name
+        description: "Name of that category."
+      - name: department_name
+        description: "Department the category belongs to."
+      - name: brand_id
+        description: "The product's brand."
+      - name: brand_name
+        description: "Name of the brand."
+        meta:
+          glossary_term: Brand
+      - name: supplier_id
+        description: "The supplier the shop buys the product from."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_suppliers')
+                field: supplier_id
+      - name: supplier_name
+        description: "Name of that supplier."
+      - name: list_price
+        description: "Current price of one unit, in USD, before discounts and tax."
+        meta:
+          glossary_term: ListPrice
+      - name: unit_cost
+        description: "What the shop currently pays the supplier for one unit, in USD."
+        meta:
+          glossary_term: UnitCost
+      - name: list_margin
+        description: "List price minus unit cost, in USD."
+      - name: list_margin_rate
+        description: "List margin as a share of the list price."
+      - name: is_active
+        description: "False once the product is retired."
+      - name: listed_at
+        description: "When the product was added to the catalogue."
+
+  - name: dim_suppliers
+    description: "One row per supplier, with its country and the lead time it quotes."
+    meta:
+      domain: inventory-procurement
+      owner: analytics-engineering
+    columns:
+      - name: supplier_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: supplier_name
+        description: "Legal name of the supplier."
+        data_tests:
+          - not_null
+      - name: contact_email
+        description: "Email address of the supplier's order desk."
+      - name: country_code
+        description: "Country the supplier ships from."
+      - name: country_name
+        description: "Name of that country."
+      - name: region
+        description: "Sales region of that country."
+      - name: lead_time_days
+        description: "Days the supplier quotes between receiving a purchase order and delivering it."
+        meta:
+          glossary_term: SupplierLeadTime
+      - name: payment_terms_days
+        description: "Days the shop has to pay an invoice."
+      - name: is_active
+        description: "False once the shop stops buying from the supplier."
+
+  - name: dim_warehouses
+    description: "One row per fulfilment centre."
+    meta:
+      domain: fulfilment
+      owner: analytics-engineering
+    columns:
+      - name: warehouse_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: warehouse_code
+        description: "Short code used on labels and in reports."
+        data_tests:
+          - unique
+          - not_null
+      - name: warehouse_name
+        description: "Full name of the fulfilment centre."
+      - name: city
+        description: "City where the warehouse is."
+      - name: country_code
+        description: "Country where the warehouse is."
+      - name: country_name
+        description: "Name of that country."
+      - name: region
+        description: "Sales region of that country."
+      - name: is_active
+        description: "False once the warehouse is closed."
+
+  - name: dim_carriers
+    description: "One row per delivery company, with the delivery time it promises."
+    meta:
+      domain: fulfilment
+      owner: analytics-engineering
+    columns:
+      - name: carrier_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: carrier_name
+        description: "Carrier name."
+        meta:
+          glossary_term: Carrier
+        data_tests:
+          - not_null
+      - name: service_level
+        description: "economy, standard or express."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["economy", "standard", "express"]
+      - name: promised_delivery_days
+        description: "Days the carrier promises between collection and delivery."
+      - name: is_active
+        description: "False once the shop stops using the carrier."
+
+  - name: dim_promotions
+    description: "One row per promotion code."
+    meta:
+      domain: marketing
+      owner: analytics-engineering
+    columns:
+      - name: promotion_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: promotion_code
+        description: "The code the customer types in at checkout."
+        meta:
+          glossary_term: Promotion
+        data_tests:
+          - unique
+          - not_null
+      - name: description
+        description: "What the promotion offers, in words."
+      - name: discount_type
+        description: "percent, fixed_amount or free_shipping."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["percent", "fixed_amount", "free_shipping"]
+      - name: discount_value
+        description: "The percentage for percent, the USD amount for fixed_amount, 0 for free_shipping."
+      - name: min_order_amount
+        description: "Smallest order subtotal, in USD, the promotion applies to."
+      - name: starts_on
+        description: "First day the code is accepted."
+      - name: ends_on
+        description: "Last day the code is accepted."
+      - name: duration_days
+        description: "Number of days the promotion runs, first and last day included."
+      - name: is_active
+        description: "False if marketing switched the promotion off early."
+
+  - name: fct_orders
+    description: "One row per order, with its amounts, its payment and refund totals and the time it reached each status. Orders deleted at the source are removed. Updated incrementally: each run recomputes only the orders that changed."
+    meta:
+      domain: sales
+      owner: analytics-engineering
+    columns:
+      - name: order_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: "The customer who placed the order."
+        data_tests:
+          - not_null
+          # The dimension is loaded by the hourly batch and this table within minutes by
+          # CDC, so a brand-new row can arrive here first. The check warns instead of
+          # failing.
           - relationships:
               arguments:
                 to: ref('dim_customers')
                 field: customer_id
               config:
                 severity: warn
-      - name: order_status
+      - name: promotion_id
+        description: "The promotion code applied, if any."
+        data_tests:
+          # The dimension is loaded by the hourly batch and this table within minutes by
+          # CDC, so a brand-new row can arrive here first. The check warns instead of
+          # failing.
+          - relationships:
+              arguments:
+                to: ref('dim_promotions')
+                field: promotion_id
+              config:
+                severity: warn
+      - name: ship_to_country_code
+        description: "Country the order ships to. Decides the tax rate."
+      - name: channel
+        description: "Where the order was placed."
+        meta:
+          glossary_term: SalesChannel
         data_tests:
           - accepted_values:
               arguments:
-                values: [pending, paid, shipped, delivered, cancelled]
+                values: ["web", "mobile_app", "marketplace"]
+      - name: order_date
+        description: "Calendar day the order was placed, in UTC."
+        data_tests:
+          - not_null
+      - name: ordered_at
+        description: "When the customer placed the order."
+      - name: order_status
+        description: "pending (placed, not paid), paid, shipped, delivered or cancelled."
+        meta:
+          glossary_term: OrderStatus
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["pending", "paid", "shipped", "delivered", "cancelled"]
       - name: is_completed
-        description: True once the order is paid, shipped or delivered. Revenue figures count only these orders.
-      - name: order_amount
-        description: Order total as recorded by the source system.
-      - name: items_amount
-        description: Sum of quantity x unit price over the order's lines.
+        description: "True once the order is paid, shipped or delivered. Revenue figures count only these orders."
+        meta:
+          glossary_term: CompletedOrder
+      - name: is_cancelled
+        description: "True if the order was cancelled."
+      - name: is_first_order
+        description: "True for the first order the customer ever placed."
+      - name: currency
+        description: "Currency of every amount on the order. Always USD."
+      - name: item_count
+        description: "Number of lines on the order."
+      - name: total_quantity
+        description: "Units ordered, summed over the lines."
+      - name: subtotal_amount
+        description: "Goods at their price before discounts: quantity x unit price over the lines."
+        meta:
+          glossary_term: GrossRevenue
+      - name: discount_amount
+        description: "Amount taken off the goods by the promotion."
+      - name: net_revenue
+        description: "Goods after discounts: subtotal minus discount. Excludes shipping and tax."
+        meta:
+          glossary_term: NetRevenue
+        data_tests:
+          - not_null
+      - name: shipping_amount
+        description: "Shipping fee charged to the customer."
+      - name: tax_amount
+        description: "Tax on the discounted goods."
+      - name: total_amount
+        description: "What the customer pays: subtotal - discount + shipping + tax."
       - name: paid_amount
-        description: Sum of captured payments.
+        description: "Sum of the order's payments that were not declined."
+      - name: refunded_amount
+        description: "Sum of completed refunds against the order."
+        meta:
+          glossary_term: RefundedAmount
+      - name: failed_payment_attempts
+        description: "Number of declined payment attempts."
+      - name: payment_method
+        description: "Method of the latest successful payment."
+      - name: paid_at
+        description: "When the order was first paid."
+      - name: shipped_at
+        description: "When the order first shipped."
+      - name: delivered_at
+        description: "When the order was delivered."
+      - name: cancelled_at
+        description: "When the order was cancelled."
+      - name: _refreshed_at
+        description: "When this row was last recomputed."
 
   - name: fct_order_items
-    description: One row per order line, with the order's date, status and customer.
+    description: "One row per order line, with the order's date, status and customer, the line's cost and margin, and the units returned. Updated incrementally."
+    meta:
+      domain: sales
+      owner: analytics-engineering
     columns:
       - name: order_item_id
-        description: Primary key.
-        data_tests: [unique, not_null]
-      - name: order_id
+        description: "Primary key."
         data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "The order the line belongs to."
+        data_tests:
+          - not_null
           - relationships:
               arguments:
                 to: ref('fct_orders')
                 field: order_id
+      - name: customer_id
+        description: "The customer who placed the order."
       - name: product_id
+        description: "The product ordered."
         data_tests:
-          # Same timing gap as fct_orders.customer_id: a new product arrives
-          # with the hourly batch load, after the first order lines that use it.
+          - not_null
+          # The dimension is loaded by the hourly batch and this table within minutes by
+          # CDC, so a brand-new row can arrive here first. The check warns instead of
+          # failing.
           - relationships:
               arguments:
                 to: ref('dim_products')
                 field: product_id
               config:
                 severity: warn
+      - name: order_date
+        description: "Calendar day the order was placed, in UTC."
+      - name: order_status
+        description: "Status of the order."
+      - name: is_completed
+        description: "True once the order is paid, shipped or delivered."
+      - name: channel
+        description: "Where the order was placed."
+      - name: quantity
+        description: "Units ordered."
+        meta:
+          glossary_term: UnitsSold
+      - name: unit_price
+        description: "Price of one unit at the time of the order, in USD, before discounts."
+      - name: gross_amount
+        description: "Quantity x unit price."
+      - name: discount_amount
+        description: "The line's share of the order's promotion discount."
+      - name: net_amount
+        description: "Gross amount minus discount."
+        meta:
+          glossary_term: NetRevenue
+      - name: unit_cost
+        description: "What the shop paid the supplier for one unit, as of the last time the line was recomputed."
+      - name: cost_amount
+        description: "Quantity x unit cost."
+        meta:
+          glossary_term: CostOfGoodsSold
+      - name: margin_amount
+        description: "Net amount minus cost amount."
+        meta:
+          glossary_term: GrossMargin
+      - name: returned_quantity
+        description: "Units sent back in returns the shop accepted."
+      - name: _refreshed_at
+        description: "When this row was last recomputed."
+
+  - name: fct_payments
+    description: "One row per payment attempt, successful or declined, with what was refunded against it. Updated incrementally."
+    meta:
+      domain: finance
+      owner: analytics-engineering
+    columns:
+      - name: payment_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "The order being paid."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_orders')
+                field: order_id
+      - name: payment_method
+        description: "How the customer paid."
+        meta:
+          glossary_term: PaymentMethod
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["card", "bank_transfer", "wallet", "cash_on_delivery"]
+      - name: payment_status
+        description: "failed (declined), authorized, captured, partially_refunded or refunded."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["authorized", "captured", "partially_refunded", "refunded", "failed"]
+      - name: is_successful
+        description: "True unless the attempt was declined."
+      - name: amount
+        description: "Amount of the attempt, in USD."
+      - name: refunded_amount
+        description: "Sum of completed refunds against the payment."
+        meta:
+          glossary_term: RefundedAmount
+      - name: net_amount
+        description: "Money kept: the amount if successful, minus refunds."
+      - name: attempted_at
+        description: "When the attempt was made."
+      - name: payment_date
+        description: "Calendar day of the attempt, in UTC."
+      - name: paid_at
+        description: "When the money was captured. Null for a declined attempt."
+      - name: _refreshed_at
+        description: "When this row was last recomputed."
+
+  - name: fct_refunds
+    description: "One row per refund."
+    meta:
+      domain: finance
+      owner: analytics-engineering
+    columns:
+      - name: refund_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: payment_id
+        description: "The payment the refund reverses."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_payments')
+                field: payment_id
+      - name: order_id
+        description: "The order the refund relates to."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_orders')
+                field: order_id
+      - name: return_id
+        description: "The return that caused the refund, if any."
+      - name: refund_reason
+        description: "cancellation, return, damaged or goodwill."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["cancellation", "return", "damaged", "goodwill"]
+      - name: refund_status
+        description: "pending, completed or failed."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["pending", "completed", "failed"]
+      - name: amount
+        description: "Amount paid back, in USD."
+        meta:
+          glossary_term: RefundedAmount
+      - name: requested_at
+        description: "When the refund was requested."
+      - name: refunded_at
+        description: "When the money left the shop. Null while pending."
+      - name: refund_date
+        description: "Calendar day the money left the shop, in UTC."
+
+  - name: fct_shipments
+    description: "One row per parcel, with how long it took to ship and to arrive, and whether it kept the promised date. Updated incrementally."
+    meta:
+      domain: fulfilment
+      owner: analytics-engineering
+    columns:
+      - name: shipment_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "The order the parcel belongs to."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_orders')
+                field: order_id
+      - name: warehouse_id
+        description: "The warehouse that sends the parcel."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_warehouses')
+                field: warehouse_id
+      - name: carrier_id
+        description: "The carrier that delivers the parcel."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_carriers')
+                field: carrier_id
+      - name: shipment_status
+        description: "preparing, in_transit, delivered or lost."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["preparing", "in_transit", "delivered", "lost"]
+      - name: shipping_cost
+        description: "What the carrier charges the shop for the parcel, in USD."
+      - name: requested_at
+        description: "When the warehouse received the packing request, which is when the order was paid."
+      - name: shipment_date
+        description: "Calendar day of the packing request, in UTC."
+      - name: shipped_at
+        description: "When the carrier collected the parcel."
+      - name: promised_delivery_date
+        description: "The delivery date promised to the customer."
+        meta:
+          glossary_term: PromisedDeliveryDate
+      - name: delivered_at
+        description: "When the parcel reached the customer."
+      - name: days_to_ship
+        description: "Days from the packing request to collection by the carrier."
+        meta:
+          glossary_term: DaysToShip
+      - name: days_in_transit
+        description: "Days from collection to delivery."
+        meta:
+          glossary_term: DaysInTransit
+      - name: is_delivered
+        description: "True once the parcel has arrived."
+      - name: is_on_time
+        description: "True if the parcel arrived on or before the promised date. Null until it arrives."
+        meta:
+          glossary_term: OnTimeDeliveryRate
+      - name: is_late
+        description: "True if the parcel arrived after the promised date, or has not arrived and the date has passed."
+      - name: _refreshed_at
+        description: "When this row was last recomputed."
+
+  - name: fct_returns
+    description: "One row per order line sent back in a return."
+    meta:
+      domain: fulfilment
+      owner: analytics-engineering
+    columns:
+      - name: return_item_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: return_id
+        description: "The return the line belongs to."
+        data_tests:
+          - not_null
+      - name: order_id
+        description: "The order the goods came from."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_orders')
+                field: order_id
+      - name: order_item_id
+        description: "The order line being sent back."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_order_items')
+                field: order_item_id
+      - name: product_id
+        description: "The product sent back."
+      - name: customer_id
+        description: "The customer who returned it."
+      - name: return_status
+        description: "requested, approved, received, refunded or rejected."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["requested", "approved", "received", "refunded", "rejected"]
+      - name: return_reason
+        description: "The customer's reason for the return."
+        meta:
+          glossary_term: ReturnReason
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["damaged", "wrong_item", "not_as_described", "changed_mind", "arrived_late"]
+      - name: condition
+        description: "State of the goods on arrival: new, opened or damaged."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["new", "opened", "damaged"]
+      - name: quantity
+        description: "Units sent back."
+      - name: returned_amount
+        description: "Value of the units sent back, at the line's price after discount."
+      - name: requested_at
+        description: "When the customer asked to return the goods."
+      - name: request_date
+        description: "Calendar day of the request, in UTC."
+      - name: received_at
+        description: "When the goods arrived back at the warehouse."
+      - name: days_to_receive
+        description: "Days from the request to the goods arriving back."
+
+  - name: fct_carts
+    description: "One row per shopping cart, with what it held and whether it became an order. Carts stay here after the application purges them at 30 days. Updated incrementally."
+    meta:
+      domain: sales
+      owner: analytics-engineering
+    columns:
+      - name: cart_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: "The customer filling the cart."
+        data_tests:
+          - not_null
+      - name: channel
+        description: "Where the cart was started."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["web", "mobile_app"]
+      - name: cart_status
+        description: "open, converted or abandoned."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["open", "converted", "abandoned"]
+      - name: order_id
+        description: "The order the cart became, if it was checked out."
+      - name: is_converted
+        description: "True if the cart became an order."
+        meta:
+          glossary_term: CartConversionRate
+      - name: is_abandoned
+        description: "True if the cart was left for a day without becoming an order."
+        meta:
+          glossary_term: AbandonedCart
+      - name: cart_date
+        description: "Calendar day the cart was started, in UTC."
+      - name: created_at
+        description: "When the first product was added."
+      - name: item_count
+        description: "Number of different products in the cart at the end."
+      - name: total_quantity
+        description: "Units in the cart at the end."
+      - name: cart_amount
+        description: "Value of the cart at list prices, in USD."
+      - name: minutes_to_convert
+        description: "Minutes from the first product to checkout. Null unless converted."
+      - name: is_purged
+        description: "True once the application has deleted the cart from the source database."
+      - name: _refreshed_at
+        description: "When this row was last recomputed."
+
+  - name: fct_inventory_levels
+    description: "Current stock of each product in each warehouse. One row per product and warehouse."
+    meta:
+      domain: inventory-procurement
+      owner: analytics-engineering
+    columns:
+      - name: inventory_level_key
+        description: "Primary key: product id and warehouse id joined by a dash."
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: "The product."
+        data_tests:
+          - not_null
+          # The dimension is loaded by the hourly batch and this table within minutes by
+          # CDC, so a brand-new row can arrive here first. The check warns instead of
+          # failing.
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+              config:
+                severity: warn
+      - name: warehouse_id
+        description: "The warehouse."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_warehouses')
+                field: warehouse_id
+      - name: quantity_on_hand
+        description: "Units physically in the warehouse."
+        meta:
+          glossary_term: StockOnHand
+      - name: quantity_reserved
+        description: "Units promised to paid orders that have not shipped yet."
+      - name: quantity_available
+        description: "Units free to sell: on hand minus reserved."
+      - name: reorder_point
+        description: "Stock level at which the product is bought again."
+        meta:
+          glossary_term: ReorderPoint
+      - name: reorder_quantity
+        description: "Units bought each time the product is reordered."
+      - name: unit_cost
+        description: "Current cost of one unit, in USD."
+      - name: stock_value
+        description: "Units on hand x unit cost."
+        meta:
+          glossary_term: StockValue
+      - name: is_out_of_stock
+        description: "True if no units are on hand."
+      - name: is_below_reorder_point
+        description: "True if stock on hand is at or below the reorder point."
+      - name: last_changed_at
+        description: "When the stock last changed."
+
+  - name: fct_inventory_movements
+    description: "The stock ledger: one row for every change of stock in a warehouse. Updated incrementally."
+    meta:
+      domain: inventory-procurement
+      owner: analytics-engineering
+    columns:
+      - name: movement_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: "The product that moved."
+        data_tests:
+          - not_null
+      - name: warehouse_id
+        description: "The warehouse whose stock changed."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_warehouses')
+                field: warehouse_id
+      - name: movement_type
+        description: "purchase_receipt, sale, return or adjustment."
+        meta:
+          glossary_term: StockMovement
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["purchase_receipt", "sale", "return", "adjustment"]
+      - name: quantity
+        description: "Units moved: positive into the warehouse, negative out of it."
+      - name: quantity_in
+        description: "Units that came in, or 0."
+      - name: quantity_out
+        description: "Units that went out, as a positive number, or 0."
+      - name: order_item_id
+        description: "The order line, for a sale or a return."
+      - name: purchase_order_item_id
+        description: "The purchase order line, for a purchase receipt."
+      - name: moved_at
+        description: "When the stock moved."
+      - name: movement_date
+        description: "Calendar day the stock moved, in UTC."
+      - name: _refreshed_at
+        description: "When this row was last recomputed."
+
+  - name: fct_purchase_order_items
+    description: "One row per purchase order line, with what was ordered and received and how long the delivery took."
+    meta:
+      domain: inventory-procurement
+      owner: analytics-engineering
+    columns:
+      - name: purchase_order_item_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: purchase_order_id
+        description: "The purchase order the line belongs to."
+        data_tests:
+          - not_null
+      - name: supplier_id
+        description: "The supplier the stock is bought from."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_suppliers')
+                field: supplier_id
+      - name: warehouse_id
+        description: "The warehouse the stock is delivered to."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_warehouses')
+                field: warehouse_id
+      - name: product_id
+        description: "The product bought."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+      - name: purchase_order_status
+        description: "draft, sent, partially_received, received or cancelled."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["draft", "sent", "partially_received", "received", "cancelled"]
+      - name: quantity_ordered
+        description: "Units ordered from the supplier."
+      - name: quantity_received
+        description: "Units that arrived."
+      - name: fill_rate
+        description: "Share of the ordered units that arrived. Null until the delivery is in."
+        meta:
+          glossary_term: SupplierFillRate
+      - name: unit_cost
+        description: "Price agreed for one unit, in USD."
+      - name: ordered_amount
+        description: "Units ordered x unit cost."
+      - name: received_amount
+        description: "Units received x unit cost."
+      - name: ordered_at
+        description: "When the purchase order was sent."
+      - name: order_date
+        description: "Calendar day the purchase order was sent, in UTC."
+      - name: expected_at
+        description: "When the supplier's lead time says the delivery is due."
+      - name: received_at
+        description: "When the delivery arrived."
+      - name: is_received
+        description: "True once the delivery has arrived."
+      - name: lead_time_days
+        description: "Days from sending the order to receiving the delivery."
+        meta:
+          glossary_term: SupplierLeadTime
+      - name: days_late
+        description: "Days the delivery arrived after it was due. Negative if it was early."
+      - name: is_late
+        description: "True if the delivery arrived after it was due."
+
+  - name: fct_product_price_changes
+    description: "One row per change of a product's list price."
+    meta:
+      domain: catalogue
+      owner: analytics-engineering
+    columns:
+      - name: price_change_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: "The product whose price changed."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+      - name: old_price
+        description: "List price before the change, in USD."
+      - name: new_price
+        description: "List price after the change, in USD."
+      - name: change_amount
+        description: "New price minus old price."
+      - name: change_rate
+        description: "Change as a share of the old price."
+      - name: changed_at
+        description: "When the new price took effect."
+      - name: change_date
+        description: "Calendar day the new price took effect, in UTC."
+
+  - name: fct_product_reviews
+    description: "One row per product review."
+    meta:
+      domain: service
+      owner: analytics-engineering
+    columns:
+      - name: review_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: "The product reviewed."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+      - name: customer_id
+        description: "The customer who wrote the review."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+      - name: order_item_id
+        description: "The order line the review is about."
+      - name: rating
+        description: "Stars given, 1 (worst) to 5 (best)."
+        meta:
+          glossary_term: AverageRating
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5]
+      - name: review_status
+        description: "pending, published or hidden."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["pending", "published", "hidden"]
+      - name: is_published
+        description: "True if the review is shown in the shop. Rating figures count only these."
+      - name: reviewed_at
+        description: "When the review was written."
+      - name: review_date
+        description: "Calendar day the review was written, in UTC."
+
+  - name: fct_support_tickets
+    description: "One row per support request, with how long the first reply and the resolution took."
+    meta:
+      domain: service
+      owner: analytics-engineering
+    columns:
+      - name: ticket_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: "The customer who asked."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+      - name: order_id
+        description: "The order the request is about, if any."
+      - name: ticket_category
+        description: "What the request is about."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["delivery", "payment", "product", "returns", "account", "other"]
+      - name: priority
+        description: "low, normal or high."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["low", "normal", "high"]
+      - name: contact_channel
+        description: "How the customer got in touch."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["email", "chat", "phone"]
+      - name: ticket_status
+        description: "open, pending, resolved or closed."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["open", "pending", "resolved", "closed"]
+      - name: is_resolved
+        description: "True if the request is resolved or closed."
+      - name: opened_at
+        description: "When the customer sent the request."
+      - name: open_date
+        description: "Calendar day the request was sent, in UTC."
+      - name: first_response_at
+        description: "When an agent first replied."
+      - name: resolved_at
+        description: "When the request was resolved."
+      - name: hours_to_first_response
+        description: "Hours from the request to the first reply."
+        meta:
+          glossary_term: FirstResponseTime
+      - name: hours_to_resolution
+        description: "Hours from the request to its resolution."
+        meta:
+          glossary_term: ResolutionTime
+      - name: satisfaction_score
+        description: "The customer's rating of the support, 1 to 5. Null if they did not answer."
+        meta:
+          glossary_term: CustomerSatisfaction

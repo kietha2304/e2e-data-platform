@@ -29,5 +29,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-S
 
   -- Tables Debezium may read. Add a table here (ALTER PUBLICATION ... ADD TABLE)
   -- before listing it as cdc in ingestion/sources.yml.
-  CREATE PUBLICATION edp_cdc FOR TABLE orders, order_items, payments;
+  CREATE PUBLICATION edp_cdc FOR TABLE
+    carts, cart_items, orders, order_items, order_status_history, payments, refunds,
+    shipments, returns, return_items, inventory_levels;
 SQL

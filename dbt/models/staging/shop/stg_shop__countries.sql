@@ -1,6 +1,7 @@
-select
+SELECT
     country_code,
-    name   as country_name,
-    region
-from {{ source('silver_shop', 'countries') }}
-where not _is_deleted
+    name AS country_name,
+    region,
+    tax_rate
+FROM {{ source('silver_shop', 'countries') }}
+WHERE NOT _is_deleted

@@ -1,0 +1,12 @@
+# The business glossary: terms and metrics, from datahub/metadata/glossary.yml.
+pipeline_name: business_glossary
+source:
+  type: datahub-business-glossary
+  config:
+    file: /opt/platform/datahub/metadata/glossary.yml
+    # Keep the ids written in the file: dbt columns and catalog.yml refer to them.
+    enable_auto_id: false
+sink:
+  type: datahub-rest
+  config:
+    server: ${DATAHUB_GMS_URL}

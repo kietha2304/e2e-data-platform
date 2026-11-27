@@ -15,6 +15,29 @@ source:
     # short name dbt models use for them (customers), so they match the lakehouse.
     use_identifiers: true
     convert_urns_to_lowercase: false
+    # What the models say about themselves in their .yml files:
+    #   meta.owner            the team that owns the model
+    #   meta.domain           the business area it belongs to
+    #   meta.glossary_term    on a column, the glossary term it carries
+    # The ids are those of datahub/metadata/catalog.yml and glossary.yml.
+    enable_meta_mapping: true
+    meta_mapping:
+      owner:
+        match: ".*"
+        operation: add_owner
+        config:
+          owner_type: group
+      domain:
+        match: ".*"
+        operation: add_domain
+        config:
+          domain: "{{ $match }}"
+    column_meta_mapping:
+      glossary_term:
+        match: ".*"
+        operation: add_term
+        config:
+          term: "{{ $match }}"
     stateful_ingestion:
       enabled: true
       remove_stale_metadata: true

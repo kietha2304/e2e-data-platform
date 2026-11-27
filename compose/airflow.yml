@@ -19,6 +19,9 @@ x-airflow-common: &airflow-common
   profiles: [airflow]
   restart: unless-stopped
   environment: &airflow-env
+    # Keeps the memory of the Spark drivers that tasks start, outside their
+    # heap, small. See "Memory" in the README.
+    MALLOC_ARENA_MAX: "2"
     # --- Airflow ------------------------------------------------------------
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager

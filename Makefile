@@ -25,7 +25,7 @@ help: ## List the commands
 init: ## Create .env with generated secrets (does nothing if it exists)
 	@./scripts/init-env.sh
 
-build: init ## Build the Spark and Airflow images
+build: init ## Build the Spark, Kyuubi and Airflow images
 	$(COMPOSE) build
 
 up: init ## Start everything selected by COMPOSE_PROFILES in .env
@@ -103,7 +103,7 @@ cdc-status: ## Show the Debezium connector, how far it is behind the source, and
 	  | python3 -c "import sys, json; d = json.load(sys.stdin); print('  ' + d['name'] + ': ' + d['connector']['state'] + ', task ' + ', '.join(t['state'] for t in d['tasks']))"
 	@echo "Replication slot on the source"; set -a; . ./.env; set +a; \
 	docker exec edp-postgres-prod-1 psql -U $$PROD_PG_USER -d $$PROD_PG_DB -Atc \
-	  "select '  ' || slot_name || ': active=' || active || ', behind the source by ' || pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)) from pg_replication_slots"
+	  "SELECT '  ' || slot_name || ': active=' || active || ', behind the source by ' || PG_SIZE_PRETTY(PG_WAL_LSN_DIFF(PG_CURRENT_WAL_LSN(), confirmed_flush_lsn)) FROM pg_replication_slots"
 	@echo "Topics (messages)"; $(MAKE) --no-print-directory kafka-topics | grep -E "^  $(SOURCE)\."
 
 # ------------------------------------------- run pipeline steps without Airflow
@@ -117,7 +117,7 @@ connector: ## Create or update the Debezium connector from sources.yml
 run-cdc: connector ## CDC ingestion to bronze
 	$(SUBMIT) $(JOBS)/ingest_cdc.py --source $(SOURCE)
 
-cdc-snapshot: ## Load the existing rows of a cdc table: make cdc-snapshot TABLE=orders
+cdc-snapshot: ## Have Debezium re-read every row of a cdc table: make cdc-snapshot TABLE=orders
 	@test -n "$(TABLE)" || { echo "Usage: make cdc-snapshot TABLE=<table> [SCHEMA=public]"; exit 1; }
 	@echo '$(SOURCE)|{"type":"execute-snapshot","data":{"data-collections":["$(SCHEMA).$(TABLE)"],"type":"blocking"}}' \
 	  | docker exec -i edp-kafka-1 /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 \

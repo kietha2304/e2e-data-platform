@@ -9,9 +9,13 @@ For every table in the given namespaces:
   4. Delete files that no snapshot refers to any more.
 
 Time travel and rollback only reach back as far as the snapshot retention.
+Bronze and silver keep 7 days. Gold and marts keep 1 day: a table that is
+rebuilt in full every hour leaves a full copy behind each time, and they can
+always be rebuilt from silver.
 
 Usage:  spark-submit maintain_tables.py [--namespaces bronze,silver,gold,marts]
                                         [--snapshot-retention-days 7]
+                                        [--retention-overrides gold=1,marts=1]
                                         [--orphan-retention-days 3]
 """
 
@@ -38,7 +42,7 @@ def cutoff(days: int) -> str:
 
 def maintain(spark: SparkSession, catalog: str, table: str, snapshot_days: int, orphan_days: int) -> None:
     compacted = spark.sql(
-        f"CALL {catalog}.system.rewrite_data_files(table => '{table}', options => map('min-input-files', '5'))"
+        f"CALL {catalog}.system.rewrite_data_files(table => '{table}', options => MAP('min-input-files', '5'))"
     ).first()
     spark.sql(f"CALL {catalog}.system.rewrite_manifests(table => '{table}')")
     expired = spark.sql(
@@ -67,8 +71,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--namespaces", default="bronze,silver,gold,marts")
     parser.add_argument("--snapshot-retention-days", type=int, default=7)
+    parser.add_argument(
+        "--retention-overrides", default="gold=1,marts=1",
+        help="snapshot retention in days for single namespaces, as namespace=days,...",
+    )
     parser.add_argument("--orphan-retention-days", type=int, default=3)
     args = parser.parse_args()
+
+    overrides = {
+        namespace: int(days)
+        for namespace, days in (item.split("=") for item in args.retention_overrides.split(",") if item)
+    }
 
     spark = SparkSession.builder.appName("maintain_tables").getOrCreate()
     catalog = spark.conf.get("spark.sql.defaultCatalog")
@@ -78,7 +91,8 @@ def main() -> None:
             for row in spark.sql(f"SHOW TABLES IN {namespace}").collect():
                 table = f"{namespace}.{row['tableName']}"
                 try:
-                    maintain(spark, catalog, table, args.snapshot_retention_days, args.orphan_retention_days)
+                    snapshot_days = overrides.get(namespace, args.snapshot_retention_days)
+                    maintain(spark, catalog, table, snapshot_days, args.orphan_retention_days)
                 except Exception:
                     log.exception("%s failed", table)
                     failed.append(table)

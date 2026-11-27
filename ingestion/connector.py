@@ -4,8 +4,8 @@ Creates the connector if it is missing, updates it if the list of cdc tables
 changed, and fails if the connector is not running afterwards. Safe to run
 before every CDC ingestion.
 
-A table added to an existing connector is captured from that moment on. Load
-its existing rows once with `make cdc-snapshot TABLE=<table>`.
+A table added to an existing connector is captured from that moment on. The
+rows it already holds are loaded by the first run of spark/jobs/ingest_cdc.py.
 
 Usage:  python connector.py --source shop
 """
@@ -57,7 +57,10 @@ def connector_config(name: str, source: dict) -> dict:
         "slot.name": cdc["slot_name"],
         "topic.prefix": source.get("topic_prefix", name),
         "table.include.list": ",".join(f"{schema}.{t}" for t in sorted(tables)),
-        "snapshot.mode": "initial",
+        # Changes only. The rows a table already holds are loaded by
+        # spark/jobs/ingest_cdc.py, straight from the database and in parallel,
+        # which is far quicker than sending them through Kafka one by one.
+        "snapshot.mode": "no_data",
         # build_silver.py depends on these three encodings.
         "decimal.handling.mode": "string",
         "time.precision.mode": "connect",
@@ -65,7 +68,7 @@ def connector_config(name: str, source: dict) -> dict:
         # Lets the replication slot advance while the captured tables are quiet.
         "heartbeat.interval.ms": "60000",
         # Listens for commands on a Kafka topic. `make cdc-snapshot` uses it to
-        # load the existing rows of a table added after the first snapshot.
+        # have Debezium re-read a whole table, should bronze ever need it again.
         "signal.enabled.channels": "kafka",
         "signal.kafka.topic": f"{source.get('topic_prefix', name)}.signals",
         "signal.kafka.bootstrap.servers": os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"),

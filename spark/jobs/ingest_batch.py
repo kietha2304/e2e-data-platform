@@ -23,7 +23,16 @@ from pyspark.sql import functions as F
 from pyspark.sql.functions import partitioning
 from pyspark.sql.types import TimestampNTZType, TimestampType
 
-from common import Source, Table, get_logger, load_source, run_per_table, table_exists
+from common import (
+    Source,
+    Table,
+    get_logger,
+    load_source,
+    run_per_table,
+    source_descriptions,
+    table_exists,
+    with_descriptions,
+)
 
 log = get_logger("ingest_batch")
 
@@ -31,19 +40,37 @@ log = get_logger("ingest_batch")
 # the previous run but committed after it carries an older updated_at.
 OVERLAP_MINUTES = 10
 
+# Descriptions of the columns this job adds to the source's own.
+BRONZE_COLUMNS = {
+    "_op": "upsert for a new row version, delete for a row that disappeared from the source.",
+    "_row_hash": "Hash of the row's values. Used to tell whether a row of a fully reloaded table changed.",
+    "_ingested_at": "When the run that loaded this row version started.",
+}
 
-def append(spark: SparkSession, rows: DataFrame, target: str) -> None:
+
+def append(spark: SparkSession, source: Source, table: Table, rows: DataFrame) -> None:
+    target = table.bronze
     if table_exists(spark, target):
         # merge-schema lets a column added at the source flow into bronze. Columns
         # are matched by name, so their order in the DataFrame does not matter.
         rows.writeTo(target).option("merge-schema", "true").option("check-ordering", "false").append()
     else:
+        summary, columns = source_descriptions(spark, source, table)
         (
-            rows.writeTo(target)
+            with_descriptions(rows, {**columns, **BRONZE_COLUMNS})
+            .writeTo(target)
             .using("iceberg")
             .partitionedBy(partitioning.days("_ingested_at"))
             .tableProperty("format-version", "2")
             .tableProperty("write.spark.accept-any-schema", "true")
+            # A run writes to one day, so shuffling rows by partition first
+            # would only funnel them through a single task.
+            .tableProperty("write.distribution-mode", "none")
+            .tableProperty(
+                "comment",
+                f"Raw copy of the source table {table.schema}.{table.name}, loaded by batch ingestion. Every version "
+                f"of a row is kept once, and rows are only ever added. {summary}".strip(),
+            )
             .create()
         )
 
@@ -55,12 +82,13 @@ def incremental_rows(spark: SparkSession, source: Source, table: Table) -> DataF
     lower_bound = None
     if table_exists(spark, target):
         lower_bound = spark.sql(
-            f"SELECT date_format(max(`{watermark}`) - INTERVAL {OVERLAP_MINUTES} MINUTES, "
+            f"SELECT DATE_FORMAT(MAX(`{watermark}`) - INTERVAL {OVERLAP_MINUTES} MINUTES, "
             f"'yyyy-MM-dd HH:mm:ss.SSSSSS') FROM {target}"
         ).first()[0]
 
     where = f"WHERE \"{watermark}\" > TIMESTAMPTZ '{lower_bound}+00'" if lower_bound else ""
-    incoming = source.read(spark, f"SELECT * FROM {table.source_relation} {where}")
+    # The first load takes the whole table, in parallel if it is large.
+    incoming = source.read_table(spark, table, where)
 
     if not isinstance(incoming.schema[watermark].dataType, (TimestampType, TimestampNTZType)):
         raise TypeError(f"{table.name}.{watermark} must be a timestamp to be used as a watermark")
@@ -127,7 +155,7 @@ def ingest(spark: SparkSession, source: Source, table: Table, ingested_at: str) 
     try:
         count = rows.count()
         if count:
-            append(spark, rows, table.bronze)
+            append(spark, source, table, rows)
         # Nothing new means no write, so idle runs leave no empty snapshots.
         log.info("%s (%s): %d new row version(s) -> %s", table.name, mode, count, table.bronze)
     finally:

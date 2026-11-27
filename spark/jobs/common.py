@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
 import sys
 from dataclasses import dataclass
 
 import yaml
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession
+from pyspark.sql.functions import partitioning
 
 CONFIG_PATH = os.environ.get("INGESTION_CONFIG", "/opt/platform/ingestion/sources.yml")
 
 METHODS = ("batch", "cdc")
+# partition_by in the config: a transform and a column, e.g. days(created_at).
+PARTITION_SPEC = re.compile(r"(days|months)\((\w+)\)")
+# A source table larger than this is read in several id ranges at once.
+ROWS_PER_READ = 250_000
+MAX_PARALLEL_READS = 32
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -33,6 +41,7 @@ class Table:
     method: str
     watermark_column: str | None
     topic_prefix: str
+    partition_by: str | None = None
 
     @property
     def source_relation(self) -> str:
@@ -50,6 +59,14 @@ class Table:
     @property
     def topic(self) -> str:
         return f"{self.topic_prefix}.{self.schema}.{self.name}"
+
+    @property
+    def partition(self) -> Column | None:
+        """How the silver table is partitioned, or None for a small table."""
+        if not self.partition_by:
+            return None
+        transform, column = PARTITION_SPEC.fullmatch(self.partition_by).groups()
+        return getattr(partitioning, transform)(column)
 
 
 @dataclass(frozen=True)
@@ -82,6 +99,37 @@ class Source:
             .option("driver", "org.postgresql.Driver")
             .option("fetchsize", 10000)
             .option("query", query)
+            .load()
+        )
+
+    def read_table(self, spark: SparkSession, table: Table, where: str = "") -> DataFrame:
+        """Read a source table, or the rows of it that match `where`.
+
+        A large read is split into ranges of the primary key that are fetched
+        side by side, which is what makes a first load of millions of rows quick.
+        That needs a single numeric key; any other table is read in one go.
+        """
+        query = f"SELECT * FROM {table.source_relation} {where}"
+        if len(table.primary_key) != 1:
+            return self.read(spark, query)
+        key = table.primary_key[0]
+        low, high, rows = self.read(
+            spark, f'SELECT MIN("{key}"), MAX("{key}"), COUNT(*) FROM {table.source_relation} {where}'
+        ).first()
+        if rows <= ROWS_PER_READ or not isinstance(low, int):
+            return self.read(spark, query)
+        return (
+            spark.read.format("jdbc")
+            .option("url", self.jdbc_url)
+            .option("user", self.user)
+            .option("password", self.password)
+            .option("driver", "org.postgresql.Driver")
+            .option("fetchsize", 10000)
+            .option("dbtable", f"({query}) AS source_rows")
+            .option("partitionColumn", key)
+            .option("lowerBound", low)
+            .option("upperBound", high + 1)
+            .option("numPartitions", min(MAX_PARALLEL_READS, math.ceil(rows / ROWS_PER_READ)))
             .load()
         )
 
@@ -119,7 +167,10 @@ def load_source(name: str, path: str = CONFIG_PATH, connect: bool = True) -> Sou
             raise ValueError(f"{name}.{table_name}: primary_key is required")
         if method == "cdc" and watermark:
             raise ValueError(f"{name}.{table_name}: watermark_column applies to batch tables only")
-        tables.append(Table(name, table_name, schema, primary_key, method, watermark, topic_prefix))
+        partition_by = spec.get("partition_by")
+        if partition_by and not PARTITION_SPEC.fullmatch(partition_by):
+            raise ValueError(f"{name}.{table_name}: partition_by must be days(<column>) or months(<column>)")
+        tables.append(Table(name, table_name, schema, primary_key, method, watermark, topic_prefix, partition_by))
 
     return Source(
         name=name,
@@ -130,6 +181,31 @@ def load_source(name: str, path: str = CONFIG_PATH, connect: bool = True) -> Sou
         topic_prefix=topic_prefix,
         tables=tuple(tables),
     )
+
+
+def source_descriptions(spark: SparkSession, source: Source, table: Table) -> tuple[str, dict[str, str]]:
+    """What the source database says a table and its columns mean.
+
+    Taken from the COMMENTs on the source table. The lakehouse copies carry
+    them along, so the definitions show up in SQL clients and in DataHub.
+    """
+    rows = source.read(
+        spark,
+        "SELECT a.attname AS name, COL_DESCRIPTION(a.attrelid, a.attnum) AS description, "
+        "OBJ_DESCRIPTION(a.attrelid) AS table_description "
+        f"FROM pg_attribute AS a WHERE a.attrelid = '{table.source_relation}'::REGCLASS "
+        "AND a.attnum > 0 AND NOT a.attisdropped",
+    ).collect()
+    table_description = next((row["table_description"] for row in rows if row["table_description"]), "")
+    return table_description, {row["name"]: row["description"] for row in rows if row["description"]}
+
+
+def with_descriptions(rows: DataFrame, descriptions: dict[str, str]) -> DataFrame:
+    """Attach column descriptions; a table created from the result keeps them."""
+    for column, description in descriptions.items():
+        if column in rows.columns:
+            rows = rows.withMetadata(column, {"comment": description})
+    return rows
 
 
 def table_exists(spark: SparkSession, name: str) -> bool:

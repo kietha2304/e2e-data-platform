@@ -13,8 +13,13 @@ source:
         credential: ${POLARIS_READER_CREDENTIAL}
         scope: PRINCIPAL_ROLE:ALL
         header.X-Iceberg-Access-Delegation: vended-credentials
+    # Row counts, null counts and value ranges per column. Read from the
+    # statistics Iceberg keeps in its metadata, so no table is scanned.
     profiling:
-      enabled: false
+      enabled: true
+      include_field_null_count: true
+      include_field_min_value: true
+      include_field_max_value: true
     stateful_ingestion:
       enabled: true
       remove_stale_metadata: true

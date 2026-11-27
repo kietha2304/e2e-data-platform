@@ -1,12 +1,19 @@
-select
+SELECT
     order_id,
     customer_id,
-    status                   as order_status,
+    shipping_address_id,
+    promotion_id,
+    channel,
+    status AS order_status,
     currency,
-    total_amount             as order_amount,
+    subtotal_amount,
+    discount_amount,
+    shipping_amount,
+    tax_amount,
+    total_amount,
     ordered_at,
-    cast(ordered_at as date) as order_date,
+    CAST(ordered_at AS DATE) AS order_date,
     -- An order counts as a sale once it has been paid for and not cancelled.
-    status in ('paid', 'shipped', 'delivered') as is_completed
-from {{ source('silver_shop', 'orders') }}
-where not _is_deleted
+    status IN ('paid', 'shipped', 'delivered') AS is_completed
+FROM {{ source('silver_shop', 'orders') }}
+WHERE NOT _is_deleted

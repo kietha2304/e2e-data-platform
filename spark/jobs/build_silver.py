@@ -10,9 +10,11 @@ typed, with these columns added:
   _bronze_ingested_at  when the change reached bronze
   _silver_updated_at   when this job last wrote the row
 
-Each run reads the bronze rows that arrived since the previous run and merges
-them. How far it got is stored on the silver table as the property
-'edp.bronze-watermark'.
+Each run reads the bronze rows committed since the previous run and merges
+them. Bronze is only ever appended to, so "since the previous run" is exact:
+the silver table records the last bronze snapshot it has read (the property
+'edp.bronze-snapshot-id') and the next run reads what was appended after it.
+No row is read twice, however large the load before it was.
 
 Usage:  spark-submit build_silver.py --source shop [--method batch|cdc|all]
                                      [--tables orders,payments] [--full-refresh]
@@ -32,21 +34,43 @@ from pyspark.sql.types import (
     DecimalType,
     NumericType,
     StringType,
+    StructField,
+    StructType,
     TimestampNTZType,
     TimestampType,
 )
 
-from common import Source, Table, get_logger, load_source, run_per_table, table_exists
+from common import (
+    Source,
+    Table,
+    get_logger,
+    load_source,
+    run_per_table,
+    source_descriptions,
+    table_exists,
+    with_descriptions,
+)
 
 log = get_logger("build_silver")
 
+# The bronze snapshot this silver table has been built up to.
+SNAPSHOT_PROPERTY = "edp.bronze-snapshot-id"
+# The newest _ingested_at it has read. Used only if that snapshot is gone.
 WATERMARK_PROPERTY = "edp.bronze-watermark"
-# Re-read this much bronze before the watermark, in case a bronze write was
-# stamped before the previous run but committed after it. Merging is
-# idempotent, so re-reading is safe.
+# When falling back to the watermark, re-read this much before it, in case a
+# bronze write was stamped before the previous run but committed after it.
+# Merging is idempotent, so re-reading is safe.
 LOOKBACK_MINUTES = 15
 
 META_COLUMNS = ["_is_deleted", "_source_seq", "_source_changed_at", "_bronze_ingested_at", "_silver_updated_at"]
+# Descriptions of the columns this job adds to the source's own.
+META_DESCRIPTIONS = {
+    "_is_deleted": "True once the row was deleted at the source. The row keeps its last known values.",
+    "_source_seq": "Orders the changes to a row. A change is applied only if it is not older than what the row holds.",
+    "_source_changed_at": "When the source made the latest change to the row.",
+    "_bronze_ingested_at": "When that change reached bronze.",
+    "_silver_updated_at": "When the silver build last wrote the row.",
+}
 
 
 # --------------------------------------------------------------------------
@@ -74,6 +98,8 @@ def from_debezium(value: Column, data_type: DataType) -> Column:
     Relies on the connector settings in ingestion/connector.py: decimals as
     strings, and date/time types in Kafka Connect's encoding (timestamps as
     epoch milliseconds, dates as epoch days). timestamptz arrives as ISO-8601.
+    The snapshot rows written by ingest_cdc.py hold dates and timestamps as
+    ISO-8601 text, which the same conversions accept.
     """
     is_integer = value.rlike(r"^-?\d+$")
     if isinstance(data_type, (TimestampType, TimestampNTZType)):
@@ -91,13 +117,12 @@ def from_debezium(value: Column, data_type: DataType) -> Column:
 
 def cdc_changes(spark: SparkSession, source: Source, table: Table, bronze: DataFrame) -> tuple[DataFrame, list[str]]:
     # Change events are JSON and carry no types, so take them from the source table.
-    schema = source.read(spark, f"SELECT * FROM {table.source_relation} WHERE false").schema
+    schema = source.read(spark, f"SELECT * FROM {table.source_relation} WHERE FALSE").schema
     # A delete event only has the row's "before" image.
     image = F.when(F.col("op") == "d", F.col("before")).otherwise(F.col("after"))
-    fields = [
-        from_debezium(F.get_json_object(image, f"$['{field.name}']"), field.dataType).alias(field.name)
-        for field in schema.fields
-    ]
+    # Parse each row image once, with every field as text, then convert field by field.
+    as_text = F.from_json(image, StructType([StructField(field.name, StringType()) for field in schema.fields]))
+    fields = [from_debezium(as_text[field.name], field.dataType).alias(field.name) for field in schema.fields]
     changes = bronze.where(F.col("op").isin("c", "u", "d", "r")).select(
         *fields,
         (F.col("op") == "d").alias("_is_deleted"),
@@ -149,9 +174,38 @@ def latest_per_key(table: Table, changes: DataFrame, data_columns: list[str]) ->
 # Writing silver
 # --------------------------------------------------------------------------
 
-def read_watermark(spark: SparkSession, silver: str) -> str | None:
-    rows = spark.sql(f"SHOW TBLPROPERTIES {silver}").where(F.col("key") == WATERMARK_PROPERTY).collect()
+def read_property(spark: SparkSession, table: str, key: str) -> str | None:
+    rows = spark.sql(f"SHOW TBLPROPERTIES {table}").where(F.col("key") == key).collect()
     return rows[0]["value"] if rows else None
+
+
+def new_bronze_rows(spark: SparkSession, bronze: str, silver: str, head: int, incremental: bool) -> DataFrame:
+    """The bronze rows silver has not read yet, up to snapshot `head`."""
+    if not incremental:
+        return spark.sql(f"SELECT * FROM {bronze} VERSION AS OF {head}")
+
+    done = read_property(spark, silver, SNAPSHOT_PROPERTY)
+    if done and spark.sql(f"SELECT 1 FROM {bronze}.snapshots WHERE snapshot_id = {done}").first():
+        # Exactly what was appended after the snapshot read last time.
+        # The reader takes a path or a full table name, so the catalog goes in front.
+        catalog = spark.conf.get("spark.sql.defaultCatalog")
+        return (
+            spark.read.format("iceberg")
+            .option("start-snapshot-id", done)
+            .option("end-snapshot-id", head)
+            .load(f"{catalog}.{bronze}")
+        )
+
+    # That snapshot has been expired, or silver predates this bookkeeping.
+    # Take everything from shortly before the newest row read so far.
+    rows = spark.sql(f"SELECT * FROM {bronze} VERSION AS OF {head}")
+    watermark = read_property(spark, silver, WATERMARK_PROPERTY)
+    if watermark:
+        log.info("%s: the bronze snapshot it last read is not available, reading by time from %s", silver, watermark)
+        rows = rows.where(
+            F.col("_ingested_at") > F.expr(f"TIMESTAMP '{watermark}' - INTERVAL {LOOKBACK_MINUTES} MINUTES")
+        )
+    return rows
 
 
 def add_missing_columns(spark: SparkSession, silver: str, updates: DataFrame) -> None:
@@ -198,18 +252,24 @@ def build(spark: SparkSession, source: Source, table: Table, full_refresh: bool)
         log.info("%s: %s does not exist yet, nothing to do", table.name, bronze_name)
         return
 
-    silver_exists = table_exists(spark, silver)
-    incremental = silver_exists and not full_refresh
-    watermark = read_watermark(spark, silver) if incremental else None
+    # The newest commit in bronze. Everything up to it is read; anything a
+    # running ingestion commits after this line waits for the next run.
+    latest = spark.sql(f"SELECT snapshot_id FROM {bronze_name}.snapshots ORDER BY committed_at DESC LIMIT 1").first()
+    if latest is None:
+        log.info("%s: %s is empty, nothing to do", table.name, bronze_name)
+        return
+    head = latest[0]
 
-    bronze = spark.table(bronze_name)
-    if watermark:
-        bronze = bronze.where(
-            F.col("_ingested_at") > F.expr(f"TIMESTAMP '{watermark}' - INTERVAL {LOOKBACK_MINUTES} MINUTES")
-        )
+    incremental = table_exists(spark, silver) and not full_refresh
+    if incremental and read_property(spark, silver, SNAPSHOT_PROPERTY) == str(head):
+        log.info("%s: no new bronze rows", table.name)
+        return
 
+    bronze = new_bronze_rows(spark, bronze_name, silver, head, incremental)
     newest = bronze.agg(F.date_format(F.max("_ingested_at"), "yyyy-MM-dd HH:mm:ss.SSSSSS")).first()[0]
-    if newest is None or newest == watermark:
+    if newest is None:
+        # Bronze changed without gaining rows: its files were compacted.
+        spark.sql(f"ALTER TABLE {silver} SET TBLPROPERTIES ('{SNAPSHOT_PROPERTY}' = '{head}')")
         log.info("%s: no new bronze rows", table.name)
         return
 
@@ -217,26 +277,61 @@ def build(spark: SparkSession, source: Source, table: Table, full_refresh: bool)
         changes, data_columns = cdc_changes(spark, source, table, bronze)
     else:
         changes, data_columns = batch_changes(table, bronze)
-    updates = latest_per_key(table, changes, data_columns).persist()
+    updates = latest_per_key(table, changes, data_columns)
 
+    if not incremental:
+        # The first build, or a full refresh: possibly millions of rows, written
+        # in one pass. Nothing is cached, and the row count comes from what
+        # Iceberg committed.
+        summary, columns = source_descriptions(spark, source, table)
+        writer = (
+            with_descriptions(updates.where("_has_image").drop("_has_image"), {**columns, **META_DESCRIPTIONS})
+            .writeTo(silver)
+            .using("iceberg")
+            .tableProperty("format-version", "2")
+            .tableProperty(
+                "comment",
+                f"Current state of the source table {table.schema}.{table.name}: one row per primary key, "
+                f"with rows deleted at the source kept and flagged. {summary}".strip(),
+            )
+        )
+        if table.partition is not None:
+            # Partitioned, so that a merge rewrites the files of the days it
+            # touches and not the whole table. Fanout is switched off so that
+            # Spark sorts each task's rows by day and writes one file at a
+            # time; with it, a task building a year of days holds hundreds of
+            # files open at once and runs out of memory.
+            writer = writer.partitionedBy(table.partition).tableProperty("write.spark.fanout.enabled", "false")
+        writer.createOrReplace()
+        keys = spark.sql(
+            f"SELECT summary['total-records'] FROM {silver}.snapshots ORDER BY committed_at DESC LIMIT 1"
+        ).first()[0]
+        record_progress(spark, silver, head, newest)
+        log.info("%s: built from %s key(s) -> %s", table.name, keys, silver)
+        return
+
+    # A routine run: the changes since last time, small enough to keep in
+    # memory while they are counted and merged.
+    updates = updates.persist()
     try:
         keys = updates.count()
-        if incremental:
-            merge(spark, table, updates)
-        else:
-            (
-                updates.where("_has_image").drop("_has_image")
-                .writeTo(silver)
-                .using("iceberg")
-                .tableProperty("format-version", "2")
-                .createOrReplace()
-            )
-        # Recorded after the data is written. If the job dies in between, the
-        # next run merges the same rows again, which changes nothing.
-        spark.sql(f"ALTER TABLE {silver} SET TBLPROPERTIES ('{WATERMARK_PROPERTY}' = '{newest}')")
-        log.info("%s: %s %d key(s) -> %s", table.name, "merged" if incremental else "built from", keys, silver)
+        merge(spark, table, updates)
+        record_progress(spark, silver, head, newest)
+        log.info("%s: merged %d key(s) -> %s", table.name, keys, silver)
     finally:
         updates.unpersist()
+
+
+def record_progress(spark: SparkSession, silver: str, head: int, newest: str) -> None:
+    """Note how far into bronze the silver table has been built.
+
+    Recorded after the data is written. If the job dies in between, the next
+    run reads the same bronze rows again, which changes nothing.
+    """
+    spark.sql(
+        f"ALTER TABLE {silver} SET TBLPROPERTIES "
+        f"('{SNAPSHOT_PROPERTY}' = '{head}', '{WATERMARK_PROPERTY}' = '{newest}')"
+    )
 
 
 def main() -> None:
