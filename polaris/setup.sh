@@ -51,7 +51,7 @@ call POST "$MGMT/catalogs" '{
 
 # "default" is where JDBC sessions land when no schema is given; it must exist.
 echo "Namespaces"
-for ns in default bronze silver gold marts; do
+for ns in default bronze silver gold marts serving; do
   call POST "$CAT/$POLARIS_CATALOG/namespaces" '{"namespace": ["'"$ns"'"]}'
 done
 
@@ -82,5 +82,26 @@ call PUT "$MGMT/principals/svc_engine/principal-roles" '{"principalRole": {"name
 call POST "$MGMT/principals" '{"principal": {"name": "svc_reader"}, "credentialRotationRequired": false}'
 call POST "$MGMT/principals/svc_reader/reset" '{"clientId": "'"$POLARIS_READER_CLIENT_ID"'", "clientSecret": "'"$POLARIS_READER_CLIENT_SECRET"'"}'
 call PUT "$MGMT/principals/svc_reader/principal-roles" '{"principalRole": {"name": "lakehouse_ro"}}'
+
+# The serving engine's account. It reads the gold, marts and serving namespaces
+# and can open no table anywhere else. Created only when its credentials are in .env.
+if [ -n "${POLARIS_SERVING_CLIENT_ID:-}" ] && [ -n "${POLARIS_SERVING_CLIENT_SECRET:-}" ]; then
+  echo "Serving account"
+  call POST "$ROLES" '{"catalogRole": {"name": "serving_reader"}}'
+  # Listing the namespaces is allowed for the whole catalog, because SQL
+  # clients list them on connecting. It shows the names of the other layers
+  # and nothing in them.
+  call PUT "$ROLES/serving_reader/grants" '{"grant": {"type": "catalog", "privilege": "NAMESPACE_LIST"}}'
+  for ns in gold marts serving; do
+    for privilege in NAMESPACE_LIST NAMESPACE_READ_PROPERTIES TABLE_LIST TABLE_READ_PROPERTIES TABLE_READ_DATA VIEW_LIST VIEW_READ_PROPERTIES; do
+      call PUT "$ROLES/serving_reader/grants" '{"grant": {"type": "namespace", "namespace": ["'"$ns"'"], "privilege": "'"$privilege"'"}}'
+    done
+  done
+  call POST "$MGMT/principal-roles" '{"principalRole": {"name": "lakehouse_serving"}}'
+  call PUT "$MGMT/principal-roles/lakehouse_serving/catalog-roles/$POLARIS_CATALOG" '{"catalogRole": {"name": "serving_reader"}}'
+  call POST "$MGMT/principals" '{"principal": {"name": "svc_serving"}, "credentialRotationRequired": false}'
+  call POST "$MGMT/principals/svc_serving/reset" '{"clientId": "'"$POLARIS_SERVING_CLIENT_ID"'", "clientSecret": "'"$POLARIS_SERVING_CLIENT_SECRET"'"}'
+  call PUT "$MGMT/principals/svc_serving/principal-roles" '{"principalRole": {"name": "lakehouse_serving"}}'
+fi
 
 echo "Polaris setup complete."

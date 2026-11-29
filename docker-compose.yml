@@ -9,3 +9,4 @@ include:
   - compose/streaming.yml
   - compose/airflow.yml
   - compose/datahub.yml
+  - compose/serving.yml

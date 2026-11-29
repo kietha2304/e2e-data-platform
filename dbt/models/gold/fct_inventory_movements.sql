@@ -1,26 +1,19 @@
-{{ config(
-    materialized='incremental',
-    incremental_strategy='merge',
-    unique_key='movement_id',
-    partition_by=['months(movement_date)']
-) }}
+{{ config(partition_by=['months(movement_date)']) }}
 
+-- The stock ledger: one row per change of a variant's stock.
 SELECT
-    movement_id,
-    product_id,
-    warehouse_id,
-    movement_type,
-    quantity,
-    GREATEST(quantity, 0) AS quantity_in,
-    GREATEST(-quantity, 0) AS quantity_out,
-    order_item_id,
-    purchase_order_item_id,
-    moved_at,
-    CAST(moved_at AS DATE) AS movement_date,
-    CURRENT_TIMESTAMP() AS _refreshed_at
-FROM {{ ref('stg_shop__inventory_movements') }}
-{% if is_incremental() %}
-WHERE movement_id IN (
-    SELECT movement_id FROM {{ source('silver_shop', 'inventory_movements') }} WHERE {{ changed_since_last_run() }}
-)
-{% endif %}
+    mv.movement_id,
+    mv.variant_id,
+    v.product_id,
+    v.shop_id,
+    mv.fulfilment_centre_id,
+    mv.movement_type,
+    mv.quantity,
+    mv.order_item_id,
+    CAST(FROM_UTC_TIMESTAMP(mv.created_at, COALESCE(m.timezone, 'UTC')) AS DATE) AS movement_date,
+    mv.created_at AS moved_at
+FROM {{ ref('stg_marketplace__inventory_movements') }} AS mv
+LEFT JOIN {{ ref('dim_variants') }} AS v ON v.variant_id = mv.variant_id
+LEFT JOIN {{ ref('stg_marketplace__shops') }} AS s ON s.shop_id = v.shop_id
+LEFT JOIN {{ ref('stg_marketplace__markets') }} AS m ON m.market_code = s.market_code
+ORDER BY CAST(DATE_TRUNC('month', CAST(FROM_UTC_TIMESTAMP(mv.created_at, COALESCE(m.timezone, 'UTC')) AS DATE)) AS DATE), s.market_code, v.shop_id, CAST(FROM_UTC_TIMESTAMP(mv.created_at, COALESCE(m.timezone, 'UTC')) AS DATE)

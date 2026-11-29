@@ -33,7 +33,7 @@ services:
     mem_limit: 512m
     logging: *logging
 
-  # The source system: the shop's database, generated on first start by the
+  # The source system: the marketplace's database, generated on first start by the
   # scripts in postgres/prod/init. Logical replication is on so Debezium can
   # read the WAL.
   postgres-prod:
@@ -50,7 +50,7 @@ services:
       CDC_DB_PASSWORD: ${CDC_DB_PASSWORD}
       APP_DB_USER: ${APP_DB_USER}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD}
-      # Size of the generated shop. 1 is about a million orders and 15 million rows.
+      # Size of the generated marketplace. 1 is about 1.3 million orders and 25 to 30 million rows.
       SEED_SCALE: ${SEED_SCALE:-1}
     command:
       - postgres
@@ -66,7 +66,7 @@ services:
       # connector cannot fill the disk. Past the cap the slot is invalidated
       # and the connector needs a fresh snapshot.
       - -c
-      - max_slot_wal_keep_size=2GB
+      - max_slot_wal_keep_size=4GB
     ports:
       - "${HOST_BIND}:${PROD_PG_PORT}:5432"
     volumes:
@@ -90,7 +90,9 @@ services:
 
   # Stands in for the application that writes to the source database. Every
   # few seconds it places orders, takes payments, moves orders along, cancels
-  # and deletes some, and edits customers and products (scripts/traffic.sql).
+  # and deletes some, and edits users and listings (scripts/traffic.sql).
+  # scripts/traffic.sql still belongs to the old shop and fails on the
+  # marketplace's tables, so the "traffic" group is off until it is rewritten.
   # Remove "traffic" from COMPOSE_PROFILES in .env to run without it.
   traffic:
     image: postgres:${POSTGRES_VERSION}
@@ -110,7 +112,7 @@ services:
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
-        echo "Simulating shop activity every $$INTERVAL_SECONDS seconds."
+        echo "Simulating marketplace activity every $$INTERVAL_SECONDS seconds."
         while true; do
           # Prints one line per round; a failed round prints psql's error and
           # the loop simply tries again.

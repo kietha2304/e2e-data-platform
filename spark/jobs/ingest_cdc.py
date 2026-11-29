@@ -16,7 +16,7 @@ snapshot events (op = r) that sort before every captured change. The
 connector must exist before that read, so that no change in between is
 lost; the DAG and the Makefile both register it first.
 
-Usage:  spark-submit ingest_cdc.py --source shop [--tables orders,payments]
+Usage:  spark-submit ingest_cdc.py --source marketplace [--tables orders,payments]
 """
 
 from __future__ import annotations

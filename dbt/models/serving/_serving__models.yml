@@ -1,0 +1,460 @@
+version: 2
+
+models:
+  - name: shop_overview
+    description: "One row per shop: the header of its dashboard in the merchant insights app. Today is as_of_date, the newest order date in the shop's market and not the wall clock, and the last N days count back from it with that day included. Sales are the value of the goods on confirmed orders that are not cancelled, by the day the order was placed: unpaid orders and orders cancelled because the buyer never paid are left out. Amounts are in the currency of the shop's market. Rebuilt every hour."
+    columns:
+      - name: shop_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_name
+        description: "Name shown to buyers."
+      - name: market_code
+        description: "Market the shop sells in."
+        data_tests:
+          - not_null
+      - name: currency_code
+        description: "Currency of that market, which every amount of the shop is in."
+        data_tests:
+          - not_null
+      - name: shop_type
+        description: "standard, preferred (a badge earned by good service) or mall (an official brand store)."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["standard", "preferred", "mall"]
+      - name: status
+        description: "pending_review until verified, then active. on_holiday when the seller pauses, suspended by the platform, closed for good."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["pending_review", "active", "on_holiday", "suspended", "closed"]
+      - name: joined_date
+        description: "Calendar day the shop was opened, in the market's time zone."
+      - name: rating_average
+        description: "Average of the published ratings of the shop's products, 1 to 5. Null until the first rating."
+      - name: rating_count
+        description: "Number of published ratings behind the average."
+      - name: follower_count
+        description: "Users following the shop now."
+      - name: active_products
+        description: "Listings on sale now."
+      - name: wallet_balance
+        description: "Money in the seller's wallet now: released order income not yet withdrawn."
+      - name: escrow_pending_amount
+        description: "Money still on its way to the wallet: goods less the shop's own vouchers, on every confirmed order that is neither cancelled nor completed, however old. Counted before the platform's fees and shipping, so what is released will differ. 0 when there is none."
+      - name: ad_credit_balance
+        description: "Prepaid advertising credit left."
+      - name: penalty_points_quarter
+        description: "Penalty points given to the shop in the calendar quarter of as_of_date. 0 when none."
+      - name: sales_today
+        description: "Value of the goods on confirmed orders placed on as_of_date that are not cancelled. 0 when none."
+      - name: orders_today
+        description: "Number of those orders."
+      - name: sales_yesterday
+        description: "Value of the goods in the shop's orders placed the day before as_of_date, in the market's currency. Cancelled orders are not counted."
+      - name: orders_yesterday
+        description: "Orders placed the day before as_of_date. Cancelled orders are not counted."
+      - name: sales_7d
+        description: "Value of the goods on confirmed orders that are not cancelled, placed in the 7 days ending on as_of_date."
+      - name: orders_7d
+        description: "Number of those orders."
+      - name: sales_prev_7d
+        description: "Value of the goods in the orders of the 7 days before the last 7, in the market's currency. Cancelled orders are not counted. Compare with sales_7d."
+      - name: orders_prev_7d
+        description: "Orders of the 7 days before the last 7. Cancelled orders are not counted."
+      - name: sales_30d
+        description: "Value of the goods on confirmed orders that are not cancelled, placed in the 30 days ending on as_of_date."
+      - name: orders_30d
+        description: "Number of those orders."
+      - name: sales_prev_30d
+        description: "The same value for the 30 days before those, to compare sales_30d with."
+      - name: orders_prev_30d
+        description: "Orders of the 30 days before the last 30. Cancelled orders are not counted."
+      - name: visitors_30d
+        description: "Product page visitors in the 30 days ending on as_of_date, added up over the shop's products and over the days. A user who looked at two products, or came back another day, counts each time."
+      - name: conversion_rate_30d
+        description: "orders_30d divided by visitors_30d, as a fraction (0.02 = 2%). Null when the shop had no visitors."
+      - name: as_of_date
+        description: "The day the figures are as of: the newest order date in the shop's market."
+        data_tests:
+          - not_null
+      - name: refreshed_at
+        description: "When the table was last rebuilt."
+
+  - name: shop_sales_daily
+    description: "One row per shop and day on which a confirmed order was placed: the shop's sales by the day of the order, in the market's time zone. Unpaid orders and orders cancelled because the buyer never paid are left out of every column. Orders cancelled later are counted only in cancelled_orders and cancelled_amount. Amounts are in the currency of the shop's market. The key is shop_id with order_date."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [shop_id, order_date]
+    columns:
+      - name: shop_id
+        description: "Shop the figures are for."
+        data_tests:
+          - not_null
+      - name: order_date
+        description: "Calendar day the orders were placed."
+        data_tests:
+          - not_null
+      - name: orders
+        description: "Confirmed orders placed that day that are not cancelled."
+      - name: buyers
+        description: "Different buyers with an order that is not cancelled."
+      - name: new_buyers
+        description: "Of those, buyers whose first order at this shop that is not cancelled was placed that day."
+      - name: units_sold
+        description: "Units on the orders that are not cancelled."
+      - name: sales_amount
+        description: "Value of the goods on the orders that are not cancelled, after the seller's own price discounts and before vouchers and shipping."
+      - name: cancelled_orders
+        description: "Of the confirmed orders placed that day, those cancelled since."
+      - name: cancelled_amount
+        description: "Value of the goods on those cancelled orders."
+      - name: completed_orders
+        description: "Of the orders placed that day, those that have completed."
+      - name: shop_voucher_amount
+        description: "Taken off the orders that are not cancelled by the shop's own vouchers. Borne by the seller."
+      - name: refund_amount
+        description: "Completed refunds against the orders placed that day that are not cancelled: refunds for returns. Counted on the day of the order, not of the refund."
+      - name: average_order_value
+        description: "sales_amount divided by orders. Null when every order of the day was cancelled."
+
+  - name: shop_product_daily
+    description: "One row per shop, product and day on which the product was sold or viewed. Sales count order lines on confirmed orders that are not cancelled, by the day the order was placed. Traffic is as the tracking service reports it, and the current day keeps changing until it ends. Days are in the market's time zone and amounts in its currency. The key is shop_id, product_id and activity_date."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [shop_id, product_id, activity_date]
+    columns:
+      - name: shop_id
+        description: "Shop the figures are for."
+        data_tests:
+          - not_null
+      - name: product_id
+        description: "Product the figures are for."
+        data_tests:
+          - not_null
+      - name: activity_date
+        description: "Calendar day of the sales and the traffic."
+        data_tests:
+          - not_null
+      - name: product_title
+        description: "Listing title shown to buyers. Product and its id while a new product is missing from the products table."
+      - name: units_sold
+        description: "Units of the product sold. 0 on a day with traffic only."
+      - name: sales_amount
+        description: "Value of the lines sold: unit price times quantity."
+      - name: orders
+        description: "Different orders with the product."
+      - name: page_views
+        description: "Times the product page was opened. 0 on a day with sales but no traffic reported."
+      - name: unique_visitors
+        description: "Different users who opened the product page that day."
+      - name: add_to_carts
+        description: "Times the product was added to a cart."
+
+  - name: shop_traffic_daily
+    description: "One row per shop and day with traffic or a confirmed order: how many buyers looked and how many bought. Traffic is added up over the shop's products, so a user who looked at two products counts twice in unique_visitors. Orders count confirmed orders that are not cancelled, by the day they were placed. Days are in the market's time zone. The key is shop_id with traffic_date."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [shop_id, traffic_date]
+    columns:
+      - name: shop_id
+        description: "Shop the figures are for."
+        data_tests:
+          - not_null
+      - name: traffic_date
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: impressions
+        description: "Times the shop's products were shown in search results, category pages and recommendations."
+      - name: page_views
+        description: "Times a product page of the shop was opened."
+      - name: unique_visitors
+        description: "Product page visitors, added up over the shop's products."
+      - name: add_to_carts
+        description: "Times a product of the shop was added to a cart."
+      - name: orders
+        description: "Confirmed orders placed that day that are not cancelled."
+      - name: buyers
+        description: "Different buyers with such an order."
+      - name: conversion_rate
+        description: "orders divided by unique_visitors, as a fraction (0.02 = 2%). Null when there were no visitors."
+
+  - name: shop_ads_daily
+    description: "One row per shop, day and kind of campaign: what the shop's advertising did, as the ad system reports it. Orders and sales are those credited to an ad click and are counted on the day of the click, not of the order. The current day keeps changing until it ends. Days are in the market's time zone and amounts in its currency. The key is shop_id, stat_date and campaign_type."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [shop_id, stat_date, campaign_type]
+    columns:
+      - name: shop_id
+        description: "The shop that runs and pays for the campaigns."
+        data_tests:
+          - not_null
+      - name: stat_date
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: campaign_type
+        description: "search (shown for keywords buyers search), discovery (shown on browsing pages and next to similar products) or shop (promotes the shop itself)."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["search", "discovery", "shop"]
+      - name: impressions
+        description: "Times the shop's ads were shown."
+      - name: clicks
+        description: "Times they were clicked."
+      - name: spend
+        description: "What those clicks cost the shop."
+      - name: orders
+        description: "Orders placed within 7 days of a click made that day."
+      - name: items_sold
+        description: "Units in those orders."
+      - name: sales_amount
+        description: "Value of the advertised products on those orders."
+      - name: click_through_rate
+        description: "clicks divided by impressions, as a fraction (0.02 = 2%). Null when no ad was shown."
+      - name: cost_per_click
+        description: "spend divided by clicks. Null when there was no click."
+      - name: return_on_ad_spend
+        description: "sales_amount divided by spend: 4.00 means four of credited sales for each one spent. Null when nothing was spent."
+
+  - name: shop_operations_daily
+    description: "One row per shop and day with any activity: how well the shop served its buyers. Each measure is counted on its own day: shipments on the day the carrier picked the parcel up, orders placed and the seller's cancellations of them on the day the order was placed, chats on the day they started, returns on the day they were requested. Days are in the market's time zone. The key is shop_id with activity_date."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [shop_id, activity_date]
+    columns:
+      - name: shop_id
+        description: "Shop the figures are for."
+        data_tests:
+          - not_null
+      - name: activity_date
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: orders_shipped
+        description: "Orders the carrier picked up that day."
+      - name: late_shipments
+        description: "Of those, orders picked up after their ship-by deadline."
+      - name: late_shipment_rate
+        description: "late_shipments divided by orders_shipped, as a fraction (0.1 = 10%). Null when nothing shipped."
+      - name: average_hours_to_ship
+        description: "Average hours from payment to pickup for the orders picked up that day. For cash on delivery the clock starts when the order is placed. Null when nothing shipped."
+      - name: orders_placed
+        description: "Confirmed orders placed that day, including those cancelled later."
+      - name: cancelled_by_seller
+        description: "Of the orders placed that day, those the seller has cancelled since. Counted on the day the order was placed, not the day it was cancelled."
+      - name: non_fulfilment_rate
+        description: "cancelled_by_seller divided by orders_placed, as a fraction. Null when no order was placed."
+      - name: chats
+        description: "Chats buyers started with the shop that day."
+      - name: chats_answered
+        description: "Of those, chats a person at the shop answered within 12 hours, which is what the marketplace asks. Later answers and automatic replies do not count."
+      - name: chat_response_rate
+        description: "chats_answered divided by chats, as a fraction (0.8 = 80%). Null when there was no chat."
+      - name: average_first_response_minutes
+        description: "Average minutes until a person at the shop first answered, over the chats answered. Null when none was answered."
+      - name: returns_requested
+        description: "Return and refund requests buyers raised that day."
+
+  - name: shop_stock_alerts
+    description: "One row per variant a shop is out of or running low on: variants still offered, of products on sale, whose stock is at or below the reorder point. Stock and reorder point are added up over the seller's own stock and the fulfilment centres. A variant with enough stock has no row. The last 30 days end on the newest order date in the shop's market. The key is shop_id with variant_id."
+    columns:
+      - name: shop_id
+        description: "Shop that lists the variant."
+        data_tests:
+          - not_null
+      - name: variant_id
+        description: "Variant the alert is about. A variant belongs to one shop, so it is unique in this table."
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: "Product the variant belongs to."
+      - name: product_title
+        description: "Listing title shown to buyers."
+      - name: variant_name
+        description: "The options that make the variant, for example Black / M."
+      - name: sku
+        description: "The seller's stock keeping unit code."
+      - name: quantity_on_hand
+        description: "Units available to sell now, over every place the variant is kept."
+      - name: reorder_point
+        description: "Level at or below which the stock counts as low, over the same places."
+      - name: units_sold_30d
+        description: "Units of the variant on confirmed orders that are not cancelled, placed in the last 30 days. 0 when none."
+      - name: days_of_cover
+        description: "Days the stock lasts at the pace of the last 30 days: quantity_on_hand divided by units sold per day. Null when nothing sold in those 30 days, otherwise 0 for a variant that is out of stock."
+      - name: alert_level
+        description: "out_of_stock when no unit is left, low_stock otherwise."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["out_of_stock", "low_stock"]
+
+  - name: shop_wallet_daily
+    description: "One row per shop and day on which its wallet changed: what came in, what went out, and the balance at the end of the day. Days are in the market's time zone and amounts in its currency. The key is shop_id with activity_date."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [shop_id, activity_date]
+    columns:
+      - name: shop_id
+        description: "Shop the figures are for."
+        data_tests:
+          - not_null
+      - name: activity_date
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: order_income
+        description: "Income from the orders settled that day."
+      - name: withdrawals
+        description: "Money sent to the bank that day, as a positive amount."
+      - name: ad_top_ups
+        description: "Ad credit bought from the wallet that day, as a positive amount."
+      - name: penalties
+        description: "Penalties taken from the wallet that day, as a positive amount."
+      - name: adjustments
+        description: "Adjustments that day: positive when money was added, negative when taken. A failed withdrawal comes back as an adjustment."
+      - name: net_change
+        description: "Change of the wallet over the day: order_income less withdrawals, ad_top_ups and penalties, plus adjustments."
+      - name: closing_balance
+        description: "Wallet balance at the end of the day: every change up to and including that day added up."
+
+  - name: shop_ratings
+    description: "One row per shop and product with at least one published rating, over all time. Reviews the platform has hidden are left out. The key is shop_id with product_id."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [shop_id, product_id]
+    columns:
+      - name: shop_id
+        description: "The shop that sold the product."
+        data_tests:
+          - not_null
+      - name: product_id
+        description: "The product rated."
+        data_tests:
+          - not_null
+      - name: product_title
+        description: "Listing title shown to buyers. Product and its id while a new product is missing from the products table."
+      - name: rating_count
+        description: "Published ratings of the product."
+      - name: rating_average
+        description: "Average stars of those ratings, 1 to 5."
+      - name: five_star
+        description: "Ratings with 5 stars."
+      - name: four_star
+        description: "Ratings with 4 stars."
+      - name: three_star
+        description: "Ratings with 3 stars."
+      - name: two_star
+        description: "Ratings with 2 stars."
+      - name: one_star
+        description: "Ratings with 1 star."
+      - name: replied_count
+        description: "Ratings the seller has replied to."
+
+  - name: buyer_overview
+    description: "One row per user with at least one confirmed order: the summary on the buyer's account page. Unpaid orders and orders cancelled because the buyer never paid are left out. Orders arrive within minutes and accounts hourly, so a brand-new buyer has their first order date as member_since and no coins until the next load of users. Amounts are in the currency of the buyer's market and dates in its time zone."
+    columns:
+      - name: user_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: market_code
+        description: "Market the buyer orders in. An account shops in one market."
+      - name: currency_code
+        description: "Currency of that market."
+      - name: member_since
+        description: "Calendar day the account was created. The day of the first order while the account is missing from the users table."
+      - name: orders
+        description: "Confirmed orders the buyer has placed that are not cancelled. 0 for a buyer whose orders were all cancelled."
+      - name: completed_orders
+        description: "Orders that have completed."
+      - name: total_spent
+        description: "What the buyer paid on the orders that are not cancelled: goods less vouchers and coins, plus shipping."
+      - name: total_saved
+        description: "Taken off those orders by shop vouchers, platform vouchers, coins and shipping discounts. Sellers' own price discounts are not included."
+      - name: coin_balance
+        description: "Loyalty coins the buyer holds now. One coin is worth one hundredth of a US dollar in the market's currency. 0 while the account is missing from the users table."
+      - name: favourite_category
+        description: "Name of the top-level category the buyer has spent most on, over order lines of confirmed orders that are not cancelled. Null when it cannot be told, as for a buyer whose orders are all cancelled."
+      - name: last_order_date
+        description: "Calendar day of the buyer's latest confirmed order, cancelled or not."
+
+  - name: buyer_monthly_spend
+    description: "One row per buyer and month in which they placed a confirmed order that is not cancelled. Unpaid and cancelled orders are left out. Amounts are in the currency of the buyer's market and months in its time zone. The key is user_id with order_month."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [user_id, order_month]
+    columns:
+      - name: user_id
+        description: "Buyer the figures are for."
+        data_tests:
+          - not_null
+      - name: order_month
+        description: "First day of the month the orders were placed in."
+        data_tests:
+          - not_null
+      - name: orders
+        description: "Confirmed orders that are not cancelled, placed in the month."
+      - name: spent
+        description: "What the buyer paid on those orders: goods less vouchers and coins, plus shipping."
+      - name: saved
+        description: "Taken off those orders by shop vouchers, platform vouchers, coins and shipping discounts. Sellers' own price discounts are not included."
+
+  - name: buyer_category_spend
+    description: "One row per buyer and top-level category they have bought from, over all time. Counts order lines on confirmed orders that are not cancelled. spent is the value of the goods only, without vouchers, coins and shipping, so a buyer's rows do not add up to total_spent in buyer_overview. Amounts are in the currency of the buyer's market. The key is user_id with category_name."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [user_id, category_name]
+    columns:
+      - name: user_id
+        description: "Buyer the figures are for."
+        data_tests:
+          - not_null
+      - name: category_name
+        description: "Name of the level 1 category."
+        data_tests:
+          - not_null
+      - name: orders
+        description: "Different orders with a line in the category."
+      - name: units
+        description: "Units bought in the category."
+      - name: spent
+        description: "Value of the lines bought in the category: unit price times quantity."
+
+  - name: data_status
+    description: "One row per market: the newest day the serving tables hold and the day their history starts. An application reads it instead of the wall clock to know what today, the last 7 days and so on mean, and to tell a period with no history from a period with no sales."
+    columns:
+      - name: market_code
+        description: "The market. Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: as_of_date
+        description: "The newest day with an order in the market, in the market's time zone. The serving tables count today and the last N days back from it."
+        data_tests:
+          - not_null
+      - name: data_start_date
+        description: "The oldest day with an order in the market. A period that starts before it is only partly covered."
+        data_tests:
+          - not_null
+      - name: refreshed_at
+        description: "When dbt last rebuilt the serving tables, in UTC."

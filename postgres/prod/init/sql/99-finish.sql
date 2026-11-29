@@ -22,4 +22,7 @@ FROM information_schema.columns AS c
 WHERE c.table_schema = 'public' AND c.column_name = 'updated_at'
 ORDER BY c.table_name \gexec
 
+-- The size the database was seeded at, for checks.sql to compare row counts with.
+ALTER DATABASE :"DBNAME" SET marketplace.seed_scale = :'scale';
+
 DROP SCHEMA seed CASCADE;

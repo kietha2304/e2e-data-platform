@@ -1,50 +1,58 @@
--- One row per day with the figures management looks at first. Each comes from
--- the mart that owns it, so the numbers agree everywhere.
-WITH deliveries AS (
+-- The marketplace's headline numbers per market and day. Amounts are in US
+-- dollars so that markets can be added up.
+WITH orders AS (
     SELECT
-        CAST(delivered_at AS DATE) AS date_day,
-        COUNT(*) AS parcels_delivered,
-        ROUND(COUNT_IF(is_on_time) / COUNT(*), 4) AS on_time_delivery_rate
-    FROM {{ ref('fct_shipments') }}
-    WHERE is_delivered
-    GROUP BY 1
+        market_code,
+        order_date,
+        COUNT(*) AS orders,
+        COUNT_IF(is_cancelled) AS cancelled_orders,
+        COUNT_IF(is_completed) AS completed_orders,
+        COUNT(DISTINCT user_id) AS buyers,
+        COUNT_IF(is_first_order) AS new_buyers,
+        COUNT(DISTINCT shop_id) AS selling_shops,
+        COUNT_IF(is_cod) AS cod_orders,
+        SUM(total_quantity) AS units,
+        SUM(items_amount_usd) AS gmv_usd,
+        SUM(CASE WHEN NOT is_cancelled THEN items_amount_usd ELSE 0 END) AS net_gmv_usd
+    FROM {{ ref('fct_orders') }}
+    WHERE is_confirmed
+    GROUP BY market_code, order_date
 ),
 
-returns AS (
-    SELECT request_date AS date_day, COUNT(DISTINCT return_id) AS returns_requested
-    FROM {{ ref('fct_returns') }}
-    GROUP BY request_date
+fees AS (
+    SELECT market_code, release_date, SUM(platform_fee_amount_usd) AS fee_revenue_usd
+    FROM {{ ref('fct_settlements') }}
+    GROUP BY market_code, release_date
 ),
 
-tickets AS (
-    SELECT
-        open_date AS date_day,
-        COUNT(*) AS tickets_opened,
-        ROUND(AVG(satisfaction_score), 2) AS average_satisfaction
-    FROM {{ ref('fct_support_tickets') }}
-    GROUP BY open_date
+ads AS (
+    SELECT market_code, stat_date, SUM(spend_usd) AS ad_revenue_usd
+    FROM {{ ref('fct_ad_daily') }}
+    GROUP BY market_code, stat_date
 )
 
 SELECT
-    m.date_day,
-    COALESCE(s.orders, 0) AS orders,
-    COALESCE(s.completed_orders, 0) AS completed_orders,
-    m.net_revenue,
-    s.average_order_value,
-    m.gross_margin,
-    m.gross_margin_rate,
-    m.refunded_amount,
-    COALESCE(s.buying_customers, 0) AS buying_customers,
-    COALESCE(s.new_customers, 0) AS new_customers,
-    c.cart_conversion_rate,
-    COALESCE(d.parcels_delivered, 0) AS parcels_delivered,
-    d.on_time_delivery_rate,
-    COALESCE(r.returns_requested, 0) AS returns_requested,
-    COALESCE(t.tickets_opened, 0) AS tickets_opened,
-    t.average_satisfaction
-FROM {{ ref('revenue_and_margin_daily') }} AS m
-LEFT JOIN {{ ref('daily_sales') }} AS s ON s.order_date = m.date_day
-LEFT JOIN {{ ref('cart_conversion_daily') }} AS c ON c.cart_date = m.date_day
-LEFT JOIN deliveries AS d ON d.date_day = m.date_day
-LEFT JOIN returns AS r ON r.date_day = m.date_day
-LEFT JOIN tickets AS t ON t.date_day = m.date_day
+    o.market_code,
+    o.order_date AS date_day,
+    o.orders,
+    o.cancelled_orders,
+    o.completed_orders,
+    ROUND(o.cancelled_orders / o.orders, 4) AS cancellation_rate,
+    o.buyers,
+    o.new_buyers,
+    o.selling_shops,
+    o.units,
+    ROUND(o.gmv_usd, 2) AS gmv_usd,
+    ROUND(o.net_gmv_usd, 2) AS net_gmv_usd,
+    ROUND(o.gmv_usd / o.orders, 2) AS average_order_value_usd,
+    ROUND(o.cod_orders / o.orders, 4) AS cod_share,
+    ROUND(COALESCE(f.fee_revenue_usd, 0), 2) AS fee_revenue_usd,
+    ROUND(COALESCE(a.ad_revenue_usd, 0), 2) AS ad_revenue_usd,
+    ROUND(COALESCE(f.fee_revenue_usd, 0) + COALESCE(a.ad_revenue_usd, 0), 2) AS revenue_usd,
+    d.is_double_day,
+    d.is_payday_period
+FROM orders AS o
+LEFT JOIN fees AS f ON f.market_code = o.market_code AND f.release_date = o.order_date
+LEFT JOIN ads AS a ON a.market_code = o.market_code AND a.stat_date = o.order_date
+LEFT JOIN {{ ref('dim_dates') }} AS d ON d.date_day = o.order_date
+ORDER BY o.market_code, o.order_date

@@ -1,843 +1,1736 @@
 version: 2
 
 models:
-  - name: daily_sales
-    description: "Sales per day. Revenue, units and customers count completed orders only."
-    meta:
-      domain: sales
-      owner: sales-analytics
+  - name: kpi_daily
+    description: "One row per market and day: the marketplace's headline numbers. Order figures count confirmed orders (paid for, or to be paid on delivery) on the day they were placed, including orders cancelled later unless a column says otherwise. Revenue is counted on other days: fees on the day an order was settled, advertising on the day of the spend. Amounts are in US dollars so that markets can be added up. A day without a confirmed order in the market has no row. date_day is in the market's time zone. The key is market_code with date_day."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, date_day]
     columns:
-      - name: order_date
-        description: "Calendar day the orders were placed, in UTC. Primary key."
+      - name: market_code
+        description: "Market the orders were placed in."
         data_tests:
-          - unique
+          - not_null
+      - name: date_day
+        description: "Calendar day."
+        data_tests:
           - not_null
       - name: orders
-        description: "Orders placed, whatever became of them."
-      - name: completed_orders
-        description: "Orders that are paid, shipped or delivered."
-        meta:
-          glossary_term: CompletedOrder
+        description: "Confirmed orders placed that day, including those cancelled later. Unpaid orders and orders cancelled because the buyer never paid are left out."
+        data_tests:
+          - not_null
       - name: cancelled_orders
-        description: "Orders that were cancelled."
-      - name: buying_customers
-        description: "Different customers with a completed order."
-        meta:
-          glossary_term: BuyingCustomers
-      - name: new_customers
-        description: "Customers whose first ever order was placed on the day."
-        meta:
-          glossary_term: NewCustomers
-      - name: units_sold
-        description: "Units on completed orders."
-        meta:
-          glossary_term: UnitsSold
-      - name: gross_revenue
-        description: "Goods at their price before discounts."
-        meta:
-          glossary_term: GrossRevenue
-      - name: discounts
-        description: "Promotion discounts given."
-      - name: net_revenue
-        description: "Goods after discounts. Excludes shipping and tax."
-        meta:
-          glossary_term: NetRevenue
-        data_tests:
-          - not_null
-      - name: shipping_revenue
-        description: "Shipping fees charged to customers."
-      - name: tax_collected
-        description: "Tax charged on the orders."
-      - name: refunded_amount
-        description: "Refunds completed so far against the day's orders."
-        meta:
-          glossary_term: RefundedAmount
-      - name: average_order_value
-        description: "Net revenue per completed order."
-        meta:
-          glossary_term: AverageOrderValue
+        description: "Of those, orders that have since been cancelled."
+      - name: completed_orders
+        description: "Of those, orders that have completed."
+      - name: cancellation_rate
+        description: "cancelled_orders divided by orders, as a fraction (0.05 = 5%)."
+      - name: buyers
+        description: "Different users with a confirmed order placed that day."
+      - name: new_buyers
+        description: "Buyers whose first confirmed order was placed that day."
+      - name: selling_shops
+        description: "Different shops with a confirmed order placed that day."
+      - name: units
+        description: "Units on the confirmed orders, cancelled orders included."
+      - name: gmv_usd
+        description: "Value of the goods (items_amount) on the confirmed orders, cancelled orders included, in US dollars at the rate of the day."
+      - name: net_gmv_usd
+        description: "The same without the orders that have since been cancelled."
+      - name: average_order_value_usd
+        description: "gmv_usd divided by orders, in US dollars."
+      - name: cod_share
+        description: "Share of the confirmed orders paid by cash on delivery, as a fraction (0.4 = 40%)."
+      - name: fee_revenue_usd
+        description: "Commission, service fees and transaction fees on the orders settled that day, whenever they were placed, in US dollars. 0 when none was settled."
+      - name: ad_revenue_usd
+        description: "What sellers spent on advertising that day, in US dollars. 0 when nothing was spent."
+      - name: revenue_usd
+        description: "fee_revenue_usd plus ad_revenue_usd: what the platform earned that day."
+      - name: is_double_day
+        description: "True when the day of the month equals the number of the month (9.9, 11.11 and the like)."
+      - name: is_payday_period
+        description: "True on the 15th and from the 25th to the end of the month."
 
-  - name: monthly_sales
-    description: "Completed orders per month, customer country, channel and customer segment."
-    meta:
-      domain: sales
-      owner: sales-analytics
+  - name: market_summary_monthly
+    description: "One row per market and month: sales, the buyers and shops behind them, and what the platform earned. Order figures count confirmed orders by the month they were placed, including orders cancelled later unless a column says otherwise. Fees are counted in the month an order was settled, advertising in the month of the spend. Amounts are in US dollars. Months are in the market's time zone. The key is market_code with month_start."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start]
     columns:
-      - name: monthly_sales_key
-        description: "Primary key: month, country, channel and segment joined by a bar."
+      - name: market_code
+        description: "Market the orders were placed in."
         data_tests:
-          - unique
           - not_null
-      - name: order_month
+      - name: month_start
         description: "First day of the month."
-      - name: country_code
-        description: "Country the customer lives in."
-      - name: country_name
-        description: "Name of that country."
-      - name: region
-        description: "Sales region of that country."
-      - name: channel
-        description: "Where the orders were placed."
-      - name: segment
-        description: "Customer segment: consumer or business."
+        data_tests:
+          - not_null
       - name: orders
-        description: "Completed orders."
-        meta:
-          glossary_term: CompletedOrder
-      - name: buying_customers
-        description: "Different customers with a completed order."
-        meta:
-          glossary_term: BuyingCustomers
-      - name: units_sold
-        description: "Units on those orders."
-        meta:
-          glossary_term: UnitsSold
-      - name: net_revenue
-        description: "Goods after discounts."
-        meta:
-          glossary_term: NetRevenue
-      - name: average_order_value
-        description: "Net revenue per completed order."
-        meta:
-          glossary_term: AverageOrderValue
+        description: "Confirmed orders placed in the month, including those cancelled later."
+        data_tests:
+          - not_null
+      - name: buyers
+        description: "Different users with a confirmed order placed in the month."
+      - name: selling_shops
+        description: "Different shops with a confirmed order placed in the month."
+      - name: new_users
+        description: "Accounts created in the month, whether or not they have ordered. 0 when none."
+      - name: new_shops
+        description: "Shops opened in the month. 0 when none."
+      - name: gmv_usd
+        description: "Value of the goods on the confirmed orders, cancelled orders included, in US dollars."
+      - name: net_gmv_usd
+        description: "The same without the orders that have since been cancelled."
+      - name: commission_usd
+        description: "Commission on the orders settled in the month, in US dollars. 0 when none was settled."
+      - name: service_fee_usd
+        description: "Service fees for the free-shipping and cashback programmes on the orders settled in the month, in US dollars."
+      - name: transaction_fee_usd
+        description: "Payment handling fees on the orders settled in the month, in US dollars."
+      - name: ad_revenue_usd
+        description: "What sellers spent on advertising in the month, in US dollars."
+      - name: advertisers
+        description: "Different shops with ad spend in the month."
+      - name: revenue_usd
+        description: "commission_usd, service_fee_usd, transaction_fee_usd and ad_revenue_usd added up."
+      - name: take_rate
+        description: "What the platform keeps of each dollar sold, as a fraction (0.08 = 8%): the three fees divided by the goods value of the orders settled in the month, plus ad revenue divided by net_gmv_usd. Null when no order was settled in the month."
+
+  - name: revenue_daily
+    description: "One row per market and day on which the platform earned something, by kind of revenue. Commission, service fees and transaction fees are counted on the day an order was settled and its money released, advertising on the day of the spend. Amounts are in US dollars. date_day is in the market's time zone. The key is market_code with date_day."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, date_day]
+    columns:
+      - name: market_code
+        description: "Market the revenue was earned in."
+        data_tests:
+          - not_null
+      - name: date_day
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: settled_orders
+        description: "Orders settled that day. 0 on a day with advertising only."
+      - name: settled_gmv_usd
+        description: "Value of the goods on those orders, in US dollars at the rate of the day."
+      - name: commission_usd
+        description: "Commission on those orders, in US dollars."
+      - name: service_fee_usd
+        description: "Service fees for the free-shipping and cashback programmes on those orders, in US dollars."
+      - name: transaction_fee_usd
+        description: "Payment handling fees on those orders, in US dollars."
+      - name: ad_revenue_usd
+        description: "What sellers spent on advertising that day, in US dollars."
+      - name: revenue_usd
+        description: "commission_usd, service_fee_usd, transaction_fee_usd and ad_revenue_usd added up."
+      - name: paid_to_sellers_usd
+        description: "Money released from escrow to sellers' wallets that day, in US dollars."
+
+  - name: settlement_reconciliation
+    description: "One row per market and month: a finance control on completed orders, by the month they completed. Every completed order should have one settlement, each settlement should add up, and what reached the wallets should equal the settlements. Orders arrive within minutes and settlements with the hourly batch, so orders completed after the newest settlement loaded are left out until the next load. Amounts are in the market's currency. Months are in the market's time zone. The key is market_code with month_start."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start]
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month the orders completed in."
+        data_tests:
+          - not_null
+      - name: completed_orders
+        description: "Orders that completed in the month."
+        data_tests:
+          - not_null
+      - name: settlements
+        description: "Of those, orders that have a settlement."
+      - name: orders_without_settlement
+        description: "Completed orders that have no settlement. Should be 0."
+      - name: settlements_that_do_not_add_up
+        description: "Settlements whose escrow amount differs by more than 0.01 from the goods less shop voucher, refunds and the three fees, plus the shipping paid by the buyer and the platform's rebate, less the actual shipping cost. Should be 0."
+      - name: settlements_without_wallet_income
+        description: "Settled orders with no order_income entry in the seller's wallet. Should be 0."
+      - name: settled_amount
+        description: "Escrow the settlements released, in the market's currency. Null when none of the month's orders is settled."
+      - name: wallet_income_amount
+        description: "Order income booked to sellers' wallets for the month's completed orders, in the market's currency. Null when there is none."
+      - name: difference
+        description: "settled_amount minus wallet_income_amount, with a missing amount counted as 0. Should be 0."
 
   - name: category_performance
-    description: "Sales, margin, returns and ratings per product category, from completed orders."
-    meta:
-      domain: sales
-      owner: sales-analytics
+    description: "One row per market, month, top-level category and level 2 category: what sold, by the month the order was placed. Counts order lines on confirmed orders that are not cancelled. Lines whose product is missing from dim_products are left out. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start, level1_category_name and level2_category_name."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start, level1_category_name, level2_category_name]
     columns:
-      - name: category_id
-        description: "Primary key."
+      - name: market_code
+        description: "Market the orders were placed in."
         data_tests:
-          - unique
           - not_null
-      - name: category_name
-        description: "Name of the category."
-      - name: department_name
-        description: "Department the category belongs to."
-      - name: products
-        description: "Products listed in the category."
-      - name: active_products
-        description: "Of those, products that can still be ordered."
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: level1_category_name
+        description: "Name of the top-level category."
+        data_tests:
+          - not_null
+      - name: level2_category_name
+        description: "Name of the level 2 category under it."
+        data_tests:
+          - not_null
       - name: orders
-        description: "Completed orders with a product of the category."
+        description: "Different orders with a line in the category."
+      - name: selling_shops
+        description: "Different shops that sold in the category."
+      - name: products_sold
+        description: "Different products sold."
       - name: units_sold
         description: "Units sold."
-        meta:
-          glossary_term: UnitsSold
-      - name: net_revenue
-        description: "Goods after discounts."
-        meta:
-          glossary_term: NetRevenue
-      - name: cost_of_goods
-        description: "What the shop paid for the units sold."
-        meta:
-          glossary_term: CostOfGoodsSold
-      - name: gross_margin
-        description: "Net revenue minus cost of goods."
-        meta:
-          glossary_term: GrossMargin
-      - name: gross_margin_rate
-        description: "Gross margin as a share of net revenue."
-        meta:
-          glossary_term: GrossMarginRate
-      - name: returned_units
-        description: "Units sent back."
+      - name: gmv_usd
+        description: "Value of the lines (unit price times quantity), in US dollars."
       - name: return_rate
-        description: "Units sent back as a share of units sold."
-        meta:
-          glossary_term: ReturnRate
-      - name: review_count
-        description: "Published reviews of the category's products."
-      - name: average_rating
-        description: "Average stars in those reviews."
-        meta:
-          glossary_term: AverageRating
+        description: "Units in return requests that ended in a refund, divided by units sold, as a fraction (0.03 = 3%)."
+      - name: ad_attributed_share
+        description: "Share of gmv_usd that came from lines credited to an ad click, as a fraction."
 
-  - name: product_performance
-    description: "Sales, margin, returns, ratings and stock per product, ranked by revenue within its category."
-    meta:
-      domain: sales
-      owner: sales-analytics
+  - name: campaign_performance
+    description: "One row per platform campaign: what was bought at campaign prices, next to everything ordered in the market while the campaign ran. Both count confirmed orders that are not cancelled: the campaign figures their lines bought in the campaign, the market figures whole orders. Amounts are in US dollars. start_date and end_date are in the market's time zone."
     columns:
-      - name: product_id
+      - name: campaign_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: sku
-        description: "Stock keeping unit."
-      - name: product_name
-        description: "Product name."
-      - name: category_name
-        description: "Category the product is listed in."
-      - name: department_name
-        description: "Department of that category."
-      - name: brand_name
-        description: "Brand of the product."
-      - name: list_price
-        description: "Current list price, in USD."
-      - name: is_active
-        description: "False once the product is retired."
-      - name: orders
-        description: "Completed orders containing the product."
-      - name: units_sold
-        description: "Units sold."
-        meta:
-          glossary_term: UnitsSold
-      - name: net_revenue
-        description: "Goods after discounts."
-        meta:
-          glossary_term: NetRevenue
-      - name: gross_margin
-        description: "Net revenue minus cost of goods."
-        meta:
-          glossary_term: GrossMargin
-      - name: gross_margin_rate
-        description: "Gross margin as a share of net revenue."
-        meta:
-          glossary_term: GrossMarginRate
-      - name: returned_units
-        description: "Units sent back."
-      - name: return_rate
-        description: "Units sent back as a share of units sold."
-        meta:
-          glossary_term: ReturnRate
-      - name: review_count
-        description: "Published reviews."
-      - name: average_rating
-        description: "Average stars in those reviews."
-        meta:
-          glossary_term: AverageRating
-      - name: stock_on_hand
-        description: "Units on hand across all warehouses."
-        meta:
-          glossary_term: StockOnHand
-      - name: revenue_rank_in_category
-        description: "Rank by net revenue among the products of the same category, 1 is highest."
+      - name: market_code
+        description: "Market the campaign runs in."
+      - name: campaign_name
+        description: "Name shown to buyers, for example 11.11 Big Sale."
+      - name: campaign_type
+        description: "double_day (9.9, 11.11 and the like), payday, brand_day or flash_sale."
+      - name: start_date
+        description: "Calendar day the campaign opens."
+      - name: end_date
+        description: "Calendar day the campaign closes."
+      - name: enrolled_shops
+        description: "Different shops with at least one approved variant in the campaign."
+      - name: enrolled_variants
+        description: "Variants shops have enrolled in the campaign and the platform has approved."
+      - name: campaign_orders
+        description: "Different orders with at least one line bought in the campaign. 0 when none."
+        data_tests:
+          - not_null
+      - name: campaign_buyers
+        description: "Different users who bought a line in the campaign."
+      - name: campaign_shops
+        description: "Different shops that sold a line in the campaign."
+      - name: campaign_units
+        description: "Units on the lines bought in the campaign."
+      - name: campaign_gmv_usd
+        description: "Value of the lines bought in the campaign, in US dollars."
+      - name: seller_discount_usd
+        description: "What sellers' campaign prices took off those lines: list price minus price paid, times quantity, in US dollars."
+      - name: market_orders
+        description: "Confirmed orders that are not cancelled, placed in the market between the campaign's opening and closing, in the campaign or not."
+      - name: market_gmv_usd
+        description: "Value of the goods on those orders, in US dollars."
 
-  - name: customer_360
-    description: "One row per customer with lifetime order figures, returns, support tickets and a lifecycle stage."
-    meta:
-      domain: customers
-      owner: customer-insights
+  - name: voucher_performance
+    description: "One row per market, month, payer and type of voucher: what vouchers cost and what was bought with them, by the month the order was placed. Counts voucher uses on confirmed orders that are not cancelled. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start, funded_by and voucher_type."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start, funded_by, voucher_type]
     columns:
-      - name: customer_id
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: funded_by
+        description: "platform or shop: who bears the discount."
+        data_tests:
+          - not_null
+      - name: voucher_type
+        description: "fixed_amount off, percentage off, or free_shipping. Null for uses whose voucher is missing from the vouchers table."
+      - name: uses
+        description: "Times a voucher was used on an order."
+      - name: buyers
+        description: "Different users who used one."
+      - name: vouchers_used
+        description: "Different vouchers used."
+      - name: discount_usd
+        description: "What the vouchers took off, in US dollars: their cost to whoever funded them."
+      - name: order_value_usd
+        description: "Value of the goods on the orders the vouchers were used on, in US dollars. An order counts once for each voucher used on it."
+      - name: discount_rate
+        description: "discount_usd divided by order_value_usd, as a fraction (0.1 = 10%)."
+
+  - name: payment_method_mix
+    description: "One row per market, month and kind of payment method: how buyers pay and how often paying fails. Counts checkouts by the day they were placed, whether or not they were paid. Months are in the market's time zone. The key is market_code, month_start and payment_method_type."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start, payment_method_type]
+    columns:
+      - name: market_code
+        description: "Market the purchases were made in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: payment_method_type
+        description: "cod (cash on delivery), e_wallet, card, bank_transfer or pay_later. Null for a method missing from the payment methods table."
+      - name: checkouts
+        description: "Checkouts placed with this kind of method."
+      - name: checkout_value_usd
+        description: "What buyers owed for those checkouts, in US dollars."
+      - name: share_of_checkouts
+        description: "Share of the market's checkouts of the month placed with this kind of method, as a fraction (0.4 = 40%)."
+      - name: paid_rate
+        description: "Share of those checkouts with at least one successful payment, as a fraction."
+      - name: failed_attempt_rate
+        description: "Failed payment attempts divided by all payment attempts for those checkouts, as a fraction. Null when no attempt was made."
+
+  - name: buyer_segments
+    description: "One row per buyer with at least one confirmed order that is not cancelled, scored on how recently, how often and how much they buy. Scores run from 1 to 5 and cut the buyers of a market into fifths, 5 being best. Recency is counted back from the newest order date in the market, not from today's date."
+    columns:
+      - name: user_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: full_name
-        description: "Customer name. Personal data."
-      - name: email
-        description: "Email address. Personal data."
+      - name: market_code
+        description: "Market the buyer shops in."
+      - name: recency_days
+        description: "Days from the buyer's last order to the newest order date in the market. 0 for a buyer who ordered on that day."
+      - name: frequency
+        description: "The buyer's confirmed orders that are not cancelled, over all time."
+      - name: monetary_usd
+        description: "Value of the goods on those orders, in US dollars."
+      - name: cod_share
+        description: "Share of those orders paid by cash on delivery, as a fraction (0.4 = 40%)."
+      - name: recency_score
+        description: "1 to 5: 5 for the fifth of the market's buyers who ordered most recently."
+      - name: frequency_score
+        description: "1 to 5: 5 for the fifth of the market's buyers with the most orders."
+      - name: monetary_score
+        description: "1 to 5: 5 for the fifth of the market's buyers who spent the most."
       - name: segment
-        description: "consumer or business."
-      - name: country_name
-        description: "Country the customer lives in."
-      - name: region
-        description: "Sales region of that country."
-      - name: signup_channel
-        description: "How the customer first reached the shop."
-      - name: customer_since
-        description: "When the customer signed up."
-      - name: lifetime_orders
-        description: "Orders placed, whatever became of them."
-      - name: completed_orders
-        description: "Orders that are paid, shipped or delivered."
-        meta:
-          glossary_term: CompletedOrder
-      - name: lifetime_revenue
-        description: "Net revenue of the customer's completed orders."
-        meta:
-          glossary_term: CustomerLifetimeValue
-      - name: average_order_value
-        description: "Lifetime revenue per completed order."
-        meta:
-          glossary_term: AverageOrderValue
-      - name: first_order_date
-        description: "Day of the first order."
-      - name: last_order_date
-        description: "Day of the most recent order."
-      - name: days_since_last_order
-        description: "Days from the most recent order to today."
-      - name: returns
-        description: "Returns the customer has requested."
-      - name: support_tickets
-        description: "Support requests the customer has sent."
-      - name: favourite_category
-        description: "The category the customer has spent most on."
-      - name: lifecycle_stage
-        description: "never ordered; lapsed (no order in 90 days); loyal (6 or more completed orders); repeat (2 to 5); new (fewer than 2)."
-        meta:
-          glossary_term: LifecycleStage
+        description: "The first that fits: champions (all three scores 4 or 5), loyal (recency 3 or more, frequency 4 or 5), new (recency 4 or 5, frequency 1 or 2), at_risk (recency 1 or 2, frequency 4 or 5), lapsed (recency and frequency both 1 or 2), otherwise regular."
         data_tests:
-          - accepted_values:
-              arguments:
-                values: ["never ordered", "lapsed", "loyal", "repeat", "new"]
+          - not_null
 
-  - name: customer_cohort_retention
-    description: "Customers grouped by the month of their first completed order. Each row says how many of a group ordered again a given number of months later."
-    meta:
-      domain: customers
-      owner: customer-insights
+  - name: buyer_cohort_retention
+    description: "One row per market, cohort month and number of months since: buyers grouped by the month of their first order, and how many of them ordered again in each month after. Only confirmed orders that are not cancelled count. Month 0 is the cohort month itself. A later month in which nobody of the cohort ordered has no row. The key is market_code, cohort_month and months_since_first_order."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, cohort_month, months_since_first_order]
     columns:
-      - name: cohort_key
-        description: "Primary key: cohort month and months since, joined by a bar."
+      - name: market_code
+        description: "Market the buyers shop in."
         data_tests:
-          - unique
           - not_null
       - name: cohort_month
-        description: "First day of the month of the customers' first completed order."
-        meta:
-          glossary_term: Cohort
+        description: "First day of the month the buyers placed their first order."
+        data_tests:
+          - not_null
       - name: months_since_first_order
-        description: "Months after the cohort month. 0 is the cohort month itself."
-      - name: cohort_size
-        description: "Customers in the cohort."
-      - name: active_customers
-        description: "Customers of the cohort with a completed order in that month."
+        description: "Months from the cohort month to the month of activity. 0 is the cohort month."
+        data_tests:
+          - not_null
+      - name: cohort_buyers
+        description: "Buyers in the cohort: users whose first order was placed in the cohort month."
+      - name: buyers
+        description: "Buyers of the cohort who ordered in the month of activity."
       - name: retention_rate
-        description: "Active customers as a share of the cohort."
-        meta:
-          glossary_term: RetentionRate
-      - name: net_revenue
-        description: "Net revenue from those customers in that month."
-        meta:
-          glossary_term: NetRevenue
-
-  - name: customer_rfm_segments
-    description: "Recency, frequency and monetary value of every customer who has bought, each scored from 1 (worst fifth) to 5 (best fifth), and the segment the scores put the customer in."
-    meta:
-      domain: customers
-      owner: customer-insights
-    columns:
-      - name: customer_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('dim_customers')
-                field: customer_id
-      - name: recency_days
-        description: "Days since the last completed order."
-      - name: frequency
-        description: "Completed orders."
-      - name: monetary
-        description: "Net revenue of those orders."
-        meta:
-          glossary_term: CustomerLifetimeValue
-      - name: recency_score
-        description: "1 to 5, 5 for the most recent fifth of buyers."
-      - name: frequency_score
-        description: "1 to 5, 5 for the fifth that orders most often."
-      - name: monetary_score
-        description: "1 to 5, 5 for the fifth that spends most."
-      - name: rfm_segment
-        description: "champions, loyal, new or promising, at risk, hibernating, or needs attention."
-        meta:
-          glossary_term: RFMSegment
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["champions", "loyal", "new or promising", "at risk", "hibernating", "needs attention"]
-
-  - name: promotion_performance
-    description: "What each promotion code brought in, from completed orders."
-    meta:
-      domain: marketing
-      owner: growth-marketing
-    columns:
-      - name: promotion_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: promotion_code
-        description: "The code customers type in."
-      - name: discount_type
-        description: "percent, fixed_amount or free_shipping."
-      - name: discount_value
-        description: "The percentage or USD amount."
-      - name: starts_on
-        description: "First day the code is accepted."
-      - name: ends_on
-        description: "Last day the code is accepted."
-      - name: duration_days
-        description: "Number of days the promotion runs."
+        description: "buyers divided by cohort_buyers, as a fraction (0.25 = 25%). 1 in month 0."
       - name: orders
-        description: "Completed orders that used the code."
-      - name: customers
-        description: "Different customers who used it."
-      - name: new_customers
-        description: "Customers whose first ever order used it."
-        meta:
-          glossary_term: NewCustomers
-      - name: gross_revenue
-        description: "Goods on those orders before discounts."
-        meta:
-          glossary_term: GrossRevenue
-      - name: discount_given
-        description: "Discount the code took off."
-      - name: net_revenue
-        description: "Goods on those orders after discounts."
-        meta:
-          glossary_term: NetRevenue
-      - name: average_order_value
-        description: "Net revenue per order."
-        meta:
-          glossary_term: AverageOrderValue
-      - name: discount_rate
-        description: "Discount given as a share of gross revenue."
-        meta:
-          glossary_term: DiscountRate
+        description: "Orders those buyers placed in the month of activity."
+      - name: gmv_usd
+        description: "Value of the goods on those orders, in US dollars."
 
-  - name: cart_conversion_daily
-    description: "Carts per day they were started: how many became orders, how many were abandoned, and what was left behind."
-    meta:
-      domain: marketing
-      owner: growth-marketing
+  - name: seller_cohorts
+    description: "One row per market, joining month and number of months since: shops grouped by the month they joined, with how many of them sold, and how much, in each month after. Only confirmed orders that are not cancelled count. A month in which no shop of the cohort sold has no row. The key is market_code, cohort_month and months_since_joining."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, cohort_month, months_since_joining]
     columns:
-      - name: cart_date
-        description: "Calendar day the carts were started, in UTC. Primary key."
+      - name: market_code
+        description: "Market the shops sell in."
         data_tests:
-          - unique
           - not_null
-      - name: carts
-        description: "Carts started."
-      - name: converted_carts
-        description: "Carts that became an order."
-      - name: abandoned_carts
-        description: "Carts left for a day without becoming an order."
-        meta:
-          glossary_term: AbandonedCart
-      - name: open_carts
-        description: "Carts still being filled."
-      - name: cart_conversion_rate
-        description: "Converted carts as a share of carts."
-        meta:
-          glossary_term: CartConversionRate
-      - name: cart_abandonment_rate
-        description: "Abandoned carts as a share of carts."
-        meta:
-          glossary_term: CartAbandonmentRate
-      - name: converted_amount
-        description: "Value of the carts that became orders."
-      - name: abandoned_amount
-        description: "Value of the carts that were abandoned."
-      - name: average_minutes_to_convert
-        description: "Average minutes from the first product to checkout."
-
-  - name: fulfilment_daily
-    description: "Parcels by the day the warehouse was asked to pack them: how fast they shipped and arrived, and how many kept the promised date."
-    meta:
-      domain: fulfilment
-      owner: operations
-    columns:
-      - name: shipment_date
-        description: "Calendar day of the packing requests, in UTC. Primary key."
+      - name: cohort_month
+        description: "First day of the month the shops joined."
         data_tests:
-          - unique
           - not_null
-      - name: shipments
-        description: "Parcels requested."
-      - name: shipped
-        description: "Of those, parcels collected by the carrier so far."
-      - name: delivered
-        description: "Of those, parcels delivered so far."
-      - name: average_days_to_ship
-        description: "Average days from request to collection."
-        meta:
-          glossary_term: DaysToShip
-      - name: average_days_in_transit
-        description: "Average days from collection to delivery."
-        meta:
-          glossary_term: DaysInTransit
-      - name: on_time_deliveries
-        description: "Parcels delivered on or before the promised date."
-      - name: late_deliveries
-        description: "Parcels delivered after the promised date."
-      - name: on_time_delivery_rate
-        description: "On-time deliveries as a share of delivered parcels."
-        meta:
-          glossary_term: OnTimeDeliveryRate
-      - name: shipping_cost
-        description: "What the carriers charged for the parcels."
+      - name: months_since_joining
+        description: "Months from the joining month to the month of activity. 0 is the joining month."
+        data_tests:
+          - not_null
+      - name: cohort_shops
+        description: "Shops that joined in the cohort month, whether or not they ever sold."
+      - name: selling_shops
+        description: "Shops of the cohort with at least one order in the month of activity."
+      - name: selling_share
+        description: "selling_shops divided by cohort_shops, as a fraction (0.25 = 25%)."
+      - name: orders
+        description: "Orders those shops received in the month of activity."
+      - name: gmv_usd
+        description: "Value of the goods on those orders, in US dollars."
 
-  - name: carrier_scorecard
-    description: "Speed, punctuality, losses and cost per carrier."
-    meta:
-      domain: fulfilment
-      owner: operations
+  - name: seller_concentration
+    description: "One row per market and hundredth of its shops: shops ranked by their sales of the last 90 days and cut into 100 groups of equal size, to show how much of the sales the top sellers hold. Only shops with a confirmed order that is not cancelled in those 90 days are ranked. The 90 days end on the newest order date in the market. The key is market_code with percentile."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, percentile]
     columns:
-      - name: carrier_id
+      - name: market_code
+        description: "Market the shops sell in."
+        data_tests:
+          - not_null
+      - name: percentile
+        description: "Group of shops, 1 to 100. 1 is the best-selling hundredth. A market with fewer than 100 selling shops has fewer groups."
+        data_tests:
+          - not_null
+      - name: shops
+        description: "Shops in the group."
+      - name: gmv_usd
+        description: "Value of the goods on the group's orders of the 90 days, in US dollars."
+      - name: share_of_gmv
+        description: "The group's share of the market's gmv_usd, as a fraction (0.3 = 30%)."
+      - name: cumulative_share_of_gmv
+        description: "Share of the market's gmv_usd held by this group and every better-selling group together, as a fraction."
+
+  - name: shop_health
+    description: "One row per shop: its sales and service over the last 90 days, measured against what the marketplace asks of a shop, and its penalty points this quarter. The 90 days and the quarter are counted back from the newest order date in the shop's market, not from today's date. Order counts and rates are over confirmed orders, including those cancelled later. Sales leave cancelled orders out."
+    columns:
+      - name: shop_id
         description: "Primary key."
         data_tests:
           - unique
+          - not_null
+      - name: shop_name
+        description: "Name shown to buyers."
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: shop_type
+        description: "standard, preferred (a badge earned by good service) or mall (an official brand store)."
+      - name: shop_status
+        description: "pending_review until verified, then active. on_holiday when the seller pauses, suspended by the platform, closed for good."
+      - name: is_cross_border
+        description: "True when the shop ships from another country into the market."
+      - name: joined_date
+        description: "Calendar day the shop was opened."
+      - name: rating_average
+        description: "Average of the published ratings of the shop's products, 1 to 5. Null until the first rating."
+      - name: rating_count
+        description: "Number of published ratings behind the average."
+      - name: active_products
+        description: "Listings on sale now."
+      - name: orders_90d
+        description: "Confirmed orders placed in the last 90 days, including those cancelled later. 0 when none."
+        data_tests:
+          - not_null
+      - name: gmv_usd_90d
+        description: "Value of the goods on those orders that are not cancelled, in US dollars. 0 when none."
+      - name: late_shipment_rate
+        description: "Of those orders, the ones the carrier picked up after the ship-by deadline, divided by the ones picked up, as a fraction (0.1 = 10%). Null when none has shipped."
+      - name: non_fulfilment_rate
+        description: "Of those orders, the ones the seller cancelled, divided by orders_90d, as a fraction. Null when there are no orders."
+      - name: refund_rate
+        description: "Of those orders, the ones with a completed refund, divided by orders_90d, as a fraction. Null when there are no orders."
+      - name: chats_90d
+        description: "Chats buyers started with the shop in the last 90 days. 0 when none."
+      - name: chat_response_rate
+        description: "Chats a person at the shop answered within 12 hours, divided by chats_90d, as a fraction. Null when there are no chats."
+      - name: penalty_points_quarter
+        description: "Penalty points given to the shop in the current calendar quarter. 0 when none."
+        data_tests:
+          - not_null
+      - name: standing
+        description: "restricted from 12 penalty points in the quarter, warned from 6, watch from 3, otherwise good."
+      - name: meets_preferred_criteria
+        description: "True when the shop keeps to what the preferred badge asks: late shipment rate under 10%, non-fulfilment rate under 5%, chat response rate of 80% or more and a rating average of 4.5 or more. False when any of the four cannot be measured, as for a shop without orders or chats."
+
+  - name: listing_moderation
+    description: "One row per market and month: what the platform's listing review decided, changes of shop status, and the penalties given. Each is counted in the month it happened, in the market's time zone. A month has a row when any of the three happened in the market. The key is market_code with month_start."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start]
+    columns:
+      - name: market_code
+        description: "Market of the shops concerned."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: listings_reviewed
+        description: "Listing status changes out of pending_review: reviews decided, whatever the outcome."
+      - name: listings_approved
+        description: "Of those, listings that went on sale (to active)."
+      - name: listings_banned
+        description: "Listing status changes to banned, from any status."
+      - name: banned_as_counterfeit
+        description: "Of the bans, those with the reason counterfeit."
+      - name: banned_as_prohibited
+        description: "Of the bans, those with the reason prohibited_item."
+      - name: listings_delisted
+        description: "Listing status changes to delisted."
+      - name: shops_verified
+        description: "Shops that went from pending_review to active. 0 when none."
+      - name: shops_suspended
+        description: "Shop status changes to suspended. 0 when none."
+      - name: shops_closed
+        description: "Shop status changes to closed. 0 when none."
+      - name: shops_penalised
+        description: "Different shops given penalty points in the month. 0 when none."
+      - name: penalty_points
+        description: "Penalty points given in the month. 0 when none."
+
+  - name: logistics_performance
+    description: "One row per market, month, carrier and service level: how delivery went, by the day the seller arranged shipment. Months are in the market's time zone. The key is market_code, month_start, carrier_name and service_level."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start, carrier_name, service_level]
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
           - not_null
       - name: carrier_name
-        description: "Carrier name."
+        description: "Name of the carrier. Null for a delivery service missing from the logistics channels table."
       - name: service_level
-        description: "economy, standard or express."
-      - name: promised_delivery_days
-        description: "Days the carrier promises between collection and delivery."
-      - name: shipments
-        description: "Parcels given to the carrier."
+        description: "economy, standard, express, same_day, or cross_border for parcels shipped from another country."
+      - name: parcels
+        description: "Parcels sellers arranged in the month."
       - name: delivered
-        description: "Parcels delivered."
-      - name: lost
-        description: "Parcels lost."
-      - name: average_days_in_transit
-        description: "Average days from collection to delivery."
-        meta:
-          glossary_term: DaysInTransit
+        description: "Of those, parcels delivered so far."
+      - name: failed
+        description: "Of those, parcels that did not reach the buyer: status delivery_failed, returning or returned_to_sender. Lost parcels are not counted."
+      - name: failed_delivery_rate
+        description: "failed divided by parcels, as a fraction (0.05 = 5%)."
       - name: on_time_delivery_rate
-        description: "Parcels delivered on or before the promised date, as a share of delivered parcels."
-        meta:
-          glossary_term: OnTimeDeliveryRate
-      - name: shipping_cost
-        description: "What the carrier charged in total."
-      - name: cost_per_shipment
-        description: "Shipping cost per parcel."
+        description: "Delivered parcels that arrived within the slowest delivery the service promises, divided by delivered parcels, as a fraction. Null when none is delivered."
+      - name: average_days_in_transit
+        description: "Average days from pickup to delivery, over the delivered parcels."
+      - name: late_shipment_rate
+        description: "Parcels the carrier picked up after the order's ship-by deadline, divided by all parcels of the month, as a fraction."
+      - name: cod_parcels
+        description: "Parcels to be paid in cash on delivery."
+      - name: cod_refusal_rate
+        description: "Cash on delivery parcels that did not reach the buyer, divided by cod_parcels, as a fraction. Null when there is none."
+      - name: shipping_cost_usd
+        description: "What the carriers charged for the parcels, in US dollars."
+      - name: average_scans
+        description: "Average number of tracking scans per parcel."
 
   - name: returns_by_reason
-    description: "Returned units per product category and reason, as a share of what the category sold. Rejected returns are left out."
-    meta:
-      domain: fulfilment
-      owner: operations
+    description: "One row per market, month, reason and type of request: return and refund requests by the day buyers raised them. Requests in every status count. Months are in the market's time zone. The key is market_code, month_start, return_reason and return_type."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start, return_reason, return_type]
     columns:
-      - name: returns_key
-        description: "Primary key: category id and reason joined by a bar."
+      - name: market_code
+        description: "Market the orders were placed in."
         data_tests:
-          - unique
           - not_null
-      - name: category_id
-        description: "The category of the returned products."
+      - name: month_start
+        description: "First day of the month."
         data_tests:
-          - relationships:
-              arguments:
-                to: ref('dim_categories')
-                field: category_id
-      - name: category_name
-        description: "Name of the category."
-      - name: department_name
-        description: "Department of the category."
+          - not_null
       - name: return_reason
-        description: "The customer's reason."
-        meta:
-          glossary_term: ReturnReason
-      - name: returns
-        description: "Returns with a product of the category for this reason."
-      - name: returned_units
-        description: "Units sent back."
-      - name: returned_amount
-        description: "Value of the units sent back."
-      - name: units_sold
-        description: "All units the category sold."
-      - name: return_rate
-        description: "Units sent back for this reason as a share of the units the category sold."
-        meta:
-          glossary_term: ReturnRate
+        description: "not_received, wrong_item, damaged, not_as_described, missing_parts, counterfeit or changed_mind."
+        data_tests:
+          - not_null
+      - name: return_type
+        description: "refund_only when the buyer keeps or never got the goods, return_and_refund when the goods go back."
+        data_tests:
+          - not_null
+      - name: requests
+        description: "Requests raised in the month."
+      - name: refunded
+        description: "Of those, requests that ended in a refund."
+      - name: disputed
+        description: "Of those, requests the seller contested, so that the platform had to decide."
+      - name: dispute_rate
+        description: "disputed divided by requests, as a fraction (0.1 = 10%)."
+      - name: units
+        description: "Units the requests cover."
+      - name: refund_usd
+        description: "What buyers got back on those requests, in US dollars. A request not refunded adds nothing."
+      - name: average_hours_to_resolve
+        description: "Average hours from request to resolution, over the requests that are resolved."
 
-  - name: inventory_health
-    description: "Stock per product across all warehouses, set against the last 30 days of sales."
-    meta:
-      domain: inventory-procurement
-      owner: supply-chain
+  - name: ratings_summary
+    description: "One row per market, month and top-level category: product ratings by the day they were posted. Only published reviews count. Months are in the market's time zone. The key is market_code, month_start and level1_category_name."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start, level1_category_name]
     columns:
-      - name: product_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: sku
-        description: "Stock keeping unit."
-      - name: product_name
-        description: "Product name."
-      - name: category_name
-        description: "Category the product is listed in."
-      - name: supplier_name
-        description: "Supplier the product is bought from."
-      - name: is_active
-        description: "False once the product is retired."
-      - name: stock_on_hand
-        description: "Units on hand across all warehouses."
-        meta:
-          glossary_term: StockOnHand
-      - name: stock_reserved
-        description: "Units promised to paid orders that have not shipped."
-      - name: stock_value
-        description: "Units on hand at their current cost."
-        meta:
-          glossary_term: StockValue
-      - name: warehouses_out_of_stock
-        description: "Number of warehouses with no units of the product."
-      - name: units_sold_30d
-        description: "Units shipped in the last 30 days."
-      - name: units_on_order
-        description: "Units on purchase orders that have not arrived yet."
-      - name: days_of_cover
-        description: "Days the stock lasts at the sales rate of the last 30 days. Null without recent sales."
-        meta:
-          glossary_term: DaysOfCover
-      - name: stock_status
-        description: "out of stock; no recent sales; critical (under 7 days of cover); low (under 21); overstocked (over 90); otherwise healthy."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["out of stock", "no recent sales", "critical", "low", "overstocked", "healthy"]
-
-  - name: supplier_scorecard
-    description: "Delivery speed, punctuality, completeness and spend per supplier."
-    meta:
-      domain: inventory-procurement
-      owner: supply-chain
-    columns:
-      - name: supplier_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: supplier_name
-        description: "Supplier name."
-      - name: country_name
-        description: "Country the supplier ships from."
-      - name: quoted_lead_time_days
-        description: "Lead time the supplier quotes."
-      - name: purchase_orders
-        description: "Purchase orders sent to the supplier."
-      - name: open_purchase_orders
-        description: "Of those, orders that have not arrived yet."
-      - name: average_lead_time_days
-        description: "Average days from sending an order to receiving it."
-        meta:
-          glossary_term: SupplierLeadTime
-      - name: late_purchase_orders
-        description: "Orders that arrived after they were due."
-      - name: late_delivery_rate
-        description: "Late orders as a share of received orders."
-        meta:
-          glossary_term: LateDeliveryRate
-      - name: fill_rate
-        description: "Units received as a share of units ordered, over received orders."
-        meta:
-          glossary_term: SupplierFillRate
-      - name: spend
-        description: "Value of the units received, at the agreed cost."
-
-  - name: revenue_and_margin_daily
-    description: "Revenue, cost and margin per order date, and the refunds paid out on each day. One row per day since the first order."
-    meta:
-      domain: finance
-      owner: finance
-    columns:
-      - name: date_day
-        description: "The day. Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: gross_revenue
-        description: "Goods on completed orders before discounts."
-        meta:
-          glossary_term: GrossRevenue
-      - name: discounts
-        description: "Promotion discounts on those orders."
-      - name: net_revenue
-        description: "Goods after discounts."
-        meta:
-          glossary_term: NetRevenue
+      - name: market_code
+        description: "Market of the shops reviewed."
         data_tests:
           - not_null
-      - name: cost_of_goods
-        description: "What the shop paid for the units sold."
-        meta:
-          glossary_term: CostOfGoodsSold
-      - name: gross_margin
-        description: "Net revenue minus cost of goods."
-        meta:
-          glossary_term: GrossMargin
-      - name: gross_margin_rate
-        description: "Gross margin as a share of net revenue."
-        meta:
-          glossary_term: GrossMarginRate
-      - name: refunded_amount
-        description: "Refunds whose money left the shop on the day, whenever the order was placed."
-        meta:
-          glossary_term: RefundedAmount
-
-  - name: payment_reconciliation
-    description: "Payment attempts per day and method: what was captured, declined and refunded."
-    meta:
-      domain: finance
-      owner: finance
-    columns:
-      - name: reconciliation_key
-        description: "Primary key: date and payment method joined by a bar."
+      - name: month_start
+        description: "First day of the month."
         data_tests:
-          - unique
           - not_null
-      - name: payment_date
-        description: "Calendar day of the attempts, in UTC."
-      - name: payment_method
-        description: "How the customers paid."
-        meta:
-          glossary_term: PaymentMethod
-      - name: payment_attempts
-        description: "Attempts made."
-      - name: successful_payments
-        description: "Attempts that were not declined."
-      - name: failed_payments
-        description: "Attempts that were declined."
-      - name: payment_failure_rate
-        description: "Declined attempts as a share of attempts."
-        meta:
-          glossary_term: PaymentFailureRate
-      - name: captured_amount
-        description: "Amount of the successful attempts."
-      - name: refunded_amount
-        description: "Refunds completed so far against those payments."
-        meta:
-          glossary_term: RefundedAmount
-      - name: net_amount
-        description: "Captured amount minus refunds."
+      - name: level1_category_name
+        description: "Top-level category of the products rated. Null for products missing from dim_products."
+      - name: reviews
+        description: "Published ratings posted in the month."
+      - name: average_rating
+        description: "Average stars, 1 to 5."
+      - name: low_rating_share
+        description: "Share of the ratings with 1 or 2 stars, as a fraction (0.05 = 5%)."
+      - name: with_media_share
+        description: "Share of the ratings with photos or a video attached, as a fraction."
+      - name: seller_reply_rate
+        description: "Share of the ratings the seller has replied to, as a fraction."
 
   - name: support_overview_weekly
-    description: "Support requests per week they were opened and category: volume, speed and satisfaction."
-    meta:
-      domain: service
-      owner: customer-support
+    description: "One row per market, week, kind of asker and category: requests to the marketplace's own support team, by the day they were opened. The market is that of the account that asked. Weeks start on Monday, in that market's time zone. The key is market_code, week_start, requester_type and ticket_category."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, week_start, requester_type, ticket_category]
     columns:
-      - name: support_key
-        description: "Primary key: week and category joined by a bar."
+      - name: market_code
+        description: "Market of the accounts that asked."
         data_tests:
-          - unique
           - not_null
       - name: week_start
         description: "Monday of the week."
+        data_tests:
+          - not_null
+      - name: requester_type
+        description: "buyer or seller."
+        data_tests:
+          - not_null
       - name: ticket_category
-        description: "What the requests were about."
-      - name: tickets_opened
-        description: "Requests opened in the week."
-      - name: tickets_resolved
-        description: "Of those, requests resolved so far."
-      - name: tickets_open
-        description: "Of those, requests still open."
+        description: "delivery, payment, refund, account, product, seller_dispute, payout or other."
+        data_tests:
+          - not_null
+      - name: tickets
+        description: "Tickets opened in the week."
+      - name: resolved_tickets
+        description: "Of those, tickets that are resolved or closed."
       - name: average_hours_to_first_response
-        description: "Average hours to the first reply."
-        meta:
-          glossary_term: FirstResponseTime
+        description: "Average hours from opening to an agent's first answer, over the tickets answered."
       - name: average_hours_to_resolution
-        description: "Average hours to resolution."
-        meta:
-          glossary_term: ResolutionTime
-      - name: survey_responses
-        description: "Customers who rated the support."
+        description: "Average hours from opening to resolution, over the tickets resolved."
       - name: average_satisfaction
-        description: "Average rating, 1 to 5."
-        meta:
-          glossary_term: CustomerSatisfaction
+        description: "Average rating of the help, 1 to 5, over the tickets the asker rated."
 
-  - name: product_ratings
-    description: "Published reviews per product. Products without a published review are not listed."
-    meta:
-      domain: service
-      owner: customer-support
+  - name: ads_performance_daily
+    description: "One row per market, day and kind of campaign: what sellers' advertising did. Ad spend is the platform's advertising revenue. Orders and sales are those credited to an ad click and are counted on the day of the click, not of the order. Amounts are in US dollars. stat_date is in the market's time zone. The key is market_code, stat_date and campaign_type."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, stat_date, campaign_type]
+    columns:
+      - name: market_code
+        description: "Market of the advertising shops."
+        data_tests:
+          - not_null
+      - name: stat_date
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: campaign_type
+        description: "search (shown for keywords buyers search), discovery (shown on browsing pages and next to similar products) or shop (promotes the shop itself)."
+        data_tests:
+          - not_null
+      - name: advertisers
+        description: "Different shops with an ad reported that day."
+      - name: impressions
+        description: "Times ads were shown."
+      - name: clicks
+        description: "Times they were clicked."
+      - name: orders
+        description: "Orders placed within 7 days of a click made that day."
+      - name: spend_usd
+        description: "What the clicks cost sellers, in US dollars."
+      - name: sales_usd
+        description: "Value of the advertised products on those orders, in US dollars."
+      - name: click_through_rate
+        description: "clicks divided by impressions, as a fraction (0.02 = 2%). Null when no ad was shown."
+      - name: conversion_rate
+        description: "orders divided by clicks, as a fraction. Null when there was no click."
+      - name: cost_per_click_usd
+        description: "spend_usd divided by clicks, in US dollars to four decimals. Null when there was no click."
+      - name: return_on_ad_spend
+        description: "sales_usd divided by spend_usd: 4.00 means four dollars of credited sales for each dollar spent. Null when nothing was spent."
+
+  - name: advertiser_summary
+    description: "One row per shop with advertising in the last 90 days: what it spent, what that returned, and how much of its sales came from ads. The 90 days end on the newest order date in the shop's market, not on today's date. Amounts are in US dollars unless a column says otherwise."
+    columns:
+      - name: shop_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_name
+        description: "Name shown to buyers."
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: shop_type
+        description: "standard, preferred (a badge earned by good service) or mall (an official brand store)."
+      - name: ad_credit_balance
+        description: "Prepaid advertising credit the shop has left now, in the market's currency."
+      - name: impressions
+        description: "Times the shop's ads were shown in the 90 days."
+      - name: clicks
+        description: "Times they were clicked."
+      - name: ad_orders
+        description: "Orders placed within 7 days of those clicks."
+      - name: spend_usd
+        description: "What the clicks cost the shop, in US dollars."
+      - name: ad_sales_usd
+        description: "Value of the advertised products on those orders, in US dollars."
+      - name: return_on_ad_spend
+        description: "ad_sales_usd divided by spend_usd: 4.00 means four dollars of credited sales for each dollar spent. Null when nothing was spent."
+      - name: gmv_usd
+        description: "Value of the goods on all the shop's confirmed orders of the 90 days that are not cancelled, in US dollars. 0 when none."
+      - name: ad_share_of_sales
+        description: "ad_sales_usd divided by gmv_usd, as a fraction (0.3 = 30%). Null when the shop sold nothing."
+      - name: ad_spend_share_of_sales
+        description: "spend_usd divided by gmv_usd, as a fraction. Null when the shop sold nothing."
+
+  - name: affiliate_performance
+    description: "One row per market, month, affiliate tier and main channel: what was sold through affiliates' links and what it cost in commission, by the month the order was placed. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start, affiliate_tier and main_channel."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start, affiliate_tier, main_channel]
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: affiliate_tier
+        description: "The affiliates' tier now: standard, premium or key_opinion_leader."
+      - name: main_channel
+        description: "Where the affiliates mostly share links: tiktok, facebook, instagram, youtube, blog or messaging."
+      - name: affiliates
+        description: "Different affiliates with a conversion."
+      - name: conversions
+        description: "Order lines bought after a click on an affiliate's link, in any status, rejected ones included."
+      - name: orders
+        description: "Different orders those lines belong to."
+      - name: sales_usd
+        description: "Value of those lines, in US dollars, rejected conversions included."
+      - name: commission_usd
+        description: "Commission on the conversions that are approved or paid, in US dollars. Pending and rejected conversions add nothing."
+      - name: rejection_rate
+        description: "Share of the conversions rejected because the order was cancelled or returned, as a fraction (0.1 = 10%)."
+
+  - name: live_performance
+    description: "One row per market and month: live-stream selling, by the day a session went live. Sales count lines bought from a stream on confirmed orders that are not cancelled. Months are in the market's time zone. The key is market_code with month_start."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, month_start]
+    columns:
+      - name: market_code
+        description: "Market of the shops that held the sessions."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: sessions
+        description: "Live sessions that went live in the month."
+      - name: shops
+        description: "Different shops that held one."
+      - name: viewers
+        description: "Viewers added up over the sessions. A user who watched several sessions counts once for each."
+      - name: average_duration_minutes
+        description: "Average length of the sessions that have ended, in minutes."
+      - name: orders
+        description: "Orders with a line bought from a stream, added up over the sessions."
+      - name: units_sold
+        description: "Units bought from the streams."
+      - name: sales_usd
+        description: "Value of the lines bought from the streams, in US dollars."
+      - name: orders_per_viewer
+        description: "orders divided by viewers, as a fraction (0.02 = two orders for every hundred viewers). Null when nobody watched."
+
+  - name: search_trends_weekly
+    description: "One row per market, week and search term, ranked within the market and week. Only the terms the tracking service keeps, the most searched of each day, are here. Weeks start on Monday, in the market's time zone. The key is market_code, week_start and keyword."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, week_start, keyword]
+    columns:
+      - name: market_code
+        description: "Market the searches were made in."
+        data_tests:
+          - not_null
+      - name: week_start
+        description: "Monday of the week."
+        data_tests:
+          - not_null
+      - name: keyword
+        description: "Search term, lower case."
+        data_tests:
+          - not_null
+      - name: searches
+        description: "Times the term was searched in the week."
+      - name: result_clicks
+        description: "Times a result of such a search was clicked."
+      - name: click_rate
+        description: "result_clicks divided by searches, as a fraction (0.25 = one click for every four searches)."
+      - name: search_rank
+        description: "Rank of the term by searches within the market and week, 1 for the most searched. Terms with the same number of searches share a rank."
+
+  - name: order_funnel_daily
+    description: "One row per market and day: how far the orders placed that day have got, and how long each step took. Every order placed counts, unpaid ones included, and the later columns fill in as the day's orders move on. order_date is in the market's time zone. The key is market_code with order_date."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, order_date]
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: order_date
+        description: "Calendar day the orders were placed."
+        data_tests:
+          - not_null
+      - name: orders_placed
+        description: "Orders placed that day, whatever became of them."
+        data_tests:
+          - not_null
+      - name: orders_confirmed
+        description: "Of those, orders that were paid for or are to be paid on delivery."
+      - name: orders_shipped
+        description: "Of those, orders the carrier has picked up."
+      - name: orders_delivered
+        description: "Of those, orders that have been delivered."
+      - name: orders_completed
+        description: "Of those, orders that have completed."
+      - name: orders_cancelled
+        description: "Of the orders placed, those cancelled, unpaid ones included."
+      - name: confirmation_rate
+        description: "orders_confirmed divided by orders_placed, as a fraction (0.9 = 90%)."
+      - name: completion_rate
+        description: "orders_completed divided by orders_confirmed, as a fraction."
+      - name: average_hours_to_pay
+        description: "Average hours from order to payment, over prepaid orders that were paid. Cash on delivery is left out."
+      - name: average_hours_to_ship
+        description: "Average hours from payment to pickup by the carrier, over orders picked up. For cash on delivery the clock starts when the order is placed."
+      - name: average_hours_to_deliver
+        description: "Average hours from pickup to delivery, over orders delivered."
+      - name: average_hours_to_complete
+        description: "Average hours from delivery to completion, over orders completed."
+
+  - name: cancellation_analysis
+    description: "One row per market, month, who cancelled, why, and whether the order was cash on delivery: cancelled orders and the sales lost with them, by the month the order was placed. Every cancelled order counts, including those cancelled because the buyer never paid. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start, cancelled_by, cancel_reason and is_cod."
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month the orders were placed in."
+        data_tests:
+          - not_null
+      - name: cancelled_by
+        description: "buyer, seller or system."
+      - name: cancel_reason
+        description: "Why the orders were cancelled, for example payment_timeout, changed_mind, out_of_stock or delivery_failed."
+      - name: is_cod
+        description: "True for orders to be paid in cash on delivery."
+      - name: cancelled_orders
+        description: "Orders cancelled."
+      - name: lost_gmv_usd
+        description: "Value of the goods on those orders, in US dollars."
+      - name: share_of_cancellations
+        description: "Share of the market's cancelled orders of the month in this row, as a fraction (0.2 = 20%)."
+      - name: average_hours_to_cancel
+        description: "Average hours from the order being placed to its cancellation."
+
+  - name: cod_performance
+    description: "One row per market, month and way of paying (cod or prepaid): how cash on delivery compares with paying up front. Counts confirmed orders by the month they were placed, including those cancelled later. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start and payment_kind."
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: payment_kind
+        description: "cod for cash on delivery, prepaid for every other payment method."
+        data_tests:
+          - not_null
+      - name: orders
+        description: "Confirmed orders, including those cancelled later."
+      - name: share_of_orders
+        description: "Share of the market's confirmed orders of the month paid this way, as a fraction (0.4 = 40%)."
+      - name: gmv_usd
+        description: "Value of the goods on those orders, cancelled orders included, in US dollars."
+      - name: average_order_value_usd
+        description: "gmv_usd divided by orders."
+      - name: cancelled_orders
+        description: "Of the orders, those cancelled."
+      - name: cancellation_rate
+        description: "cancelled_orders divided by orders, as a fraction."
+      - name: parcels
+        description: "Of the orders, those for which a parcel was arranged."
+      - name: failed_deliveries
+        description: "Parcels that did not reach the buyer: status delivery_failed, returning or returned_to_sender. For cash on delivery this is mostly the buyer refusing or not being there."
+      - name: failed_delivery_rate
+        description: "failed_deliveries divided by parcels, as a fraction."
+      - name: completed_orders
+        description: "Of the orders, those that have completed."
+      - name: completion_rate
+        description: "completed_orders divided by orders, as a fraction."
+
+  - name: fulfilment_sla
+    description: "One row per market, month and kind of shop: how fast shops handed over their orders and how reliably parcels arrived. Counts confirmed orders that are not cancelled, by the month the order was placed. Months are in the market's time zone. The key is market_code, month_start and shop_type."
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: shop_type
+        description: "standard, preferred or mall. Null for orders whose shop is missing from dim_shops."
+      - name: orders
+        description: "Confirmed orders that are not cancelled."
+      - name: shipped_orders
+        description: "Of those, orders the carrier has picked up."
+      - name: average_hours_to_ship
+        description: "Average hours from payment to pickup, over the orders picked up. For cash on delivery the clock starts when the order is placed."
+      - name: late_shipments
+        description: "Orders picked up after their ship-by deadline."
+      - name: late_shipment_rate
+        description: "late_shipments divided by shipped_orders, as a fraction (0.1 = 10%)."
+      - name: pre_order_orders
+        description: "Orders with at least one pre-order product, which has a longer time to ship."
+      - name: pre_order_share
+        description: "pre_order_orders divided by orders, as a fraction."
+      - name: delivered_parcels
+        description: "Parcels of those orders delivered so far."
+      - name: on_time_delivery_rate
+        description: "Delivered parcels that arrived within the slowest delivery their service promises, divided by delivered_parcels, as a fraction."
+      - name: average_days_in_transit
+        description: "Average days from pickup to delivery, over the delivered parcels."
+
+  - name: cross_border_performance
+    description: "One row per market, month and whether the shop ships from another country: how cross-border shops compare with local ones. Counts confirmed orders that are not cancelled, by the month the order was placed. Returns and ratings are those of the month's orders, whenever they came in. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start and is_cross_border."
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: is_cross_border
+        description: "True for shops that ship from another country into the market. Null for orders whose shop is missing from dim_shops."
+      - name: selling_shops
+        description: "Different shops with an order."
+      - name: orders
+        description: "Confirmed orders that are not cancelled."
+      - name: gmv_usd
+        description: "Value of the goods on those orders, in US dollars."
+      - name: average_order_value_usd
+        description: "gmv_usd divided by orders."
+      - name: average_days_in_transit
+        description: "Average days from pickup to delivery, over the orders delivered."
+      - name: on_time_delivery_rate
+        description: "Delivered parcels that arrived within the slowest delivery their service promises, divided by delivered parcels, as a fraction (0.9 = 90%)."
+      - name: orders_with_return
+        description: "Orders on which the buyer raised a return or refund request."
+      - name: return_request_rate
+        description: "orders_with_return divided by orders, as a fraction."
+      - name: ratings
+        description: "Published ratings given on lines of those orders. 0 when none."
+      - name: average_rating
+        description: "Average stars of those ratings, 1 to 5."
+
+  - name: shop_type_performance
+    description: "One row per market, month and kind of shop: what standard, preferred and mall shops sold, what the platform earned from them and how they served buyers. Sales count confirmed orders that are not cancelled by the month they were placed. Fees are counted in the month an order was settled, advertising in the month of the spend. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start and shop_type."
+    columns:
+      - name: market_code
+        description: "Market the shops sell in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: shop_type
+        description: "standard, preferred or mall, as the shop is now. unknown for shops missing from dim_shops."
+        data_tests:
+          - not_null
+      - name: selling_shops
+        description: "Different shops with at least one sale in the month."
+      - name: orders
+        description: "Confirmed orders that are not cancelled."
+      - name: gmv_usd
+        description: "Value of the goods on those orders, in US dollars."
+      - name: average_order_value_usd
+        description: "gmv_usd divided by orders."
+      - name: fee_revenue_usd
+        description: "Commission, service fees and transaction fees on the shops' orders settled in the month, in US dollars. 0 when none."
+      - name: ad_revenue_usd
+        description: "What the shops spent on advertising in the month, in US dollars."
+      - name: revenue_usd
+        description: "fee_revenue_usd plus ad_revenue_usd: what the platform earned from these shops."
+      - name: late_shipment_rate
+        description: "Orders picked up after their ship-by deadline divided by orders picked up, among the confirmed orders placed in the month, as a fraction (0.1 = 10%)."
+      - name: non_fulfilment_rate
+        description: "Confirmed orders the seller cancelled divided by confirmed orders, as a fraction."
+      - name: chat_response_rate
+        description: "Chats a person at the shop answered within 12 hours divided by chats started in the month, as a fraction."
+
+  - name: brand_performance
+    description: "One row per market, brand and month: what each brand sold, by the month the order was placed. Counts order lines on confirmed orders that are not cancelled. Unbranded goods are left out. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start and brand_id."
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: brand_id
+        description: "The brand. Join dim_brands for more about it."
+        data_tests:
+          - not_null
+      - name: brand_name
+        description: "Brand name as printed on the product."
+      - name: is_authorised_brand
+        description: "True when the brand owner has an official store in the mall."
+      - name: orders
+        description: "Different orders with a product of the brand."
+      - name: selling_shops
+        description: "Different shops that sold the brand."
+      - name: products_sold
+        description: "Different products of the brand sold."
+      - name: units_sold
+        description: "Units sold."
+      - name: gmv_usd
+        description: "Value of the lines sold, in US dollars."
+
+  - name: product_performance
+    description: "One row per product that was sold, viewed or advertised in the last 90 days: what it sold, who looked, its rating and returns, and its rank among the products of its top-level category in its market. The last 30 and 90 days end on the newest order date in the market, not on today's date. Sales count order lines on confirmed orders that are not cancelled. Products missing from dim_products are left out."
     columns:
       - name: product_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-          - relationships:
-              arguments:
-                to: ref('dim_products')
-                field: product_id
-      - name: sku
-        description: "Stock keeping unit."
-      - name: product_name
-        description: "Product name."
-      - name: category_name
-        description: "Category the product is listed in."
-      - name: brand_name
-        description: "Brand of the product."
-      - name: review_count
-        description: "Published reviews."
-      - name: average_rating
-        description: "Average stars."
-        meta:
-          glossary_term: AverageRating
-      - name: five_star_share
-        description: "Share of reviews with 5 stars."
-      - name: low_rating_share
-        description: "Share of reviews with 1 or 2 stars."
-      - name: last_reviewed_at
-        description: "When the most recent review was written."
+      - name: shop_id
+        description: "Shop that lists the product."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: product_title
+        description: "Listing title shown to buyers."
+      - name: level1_category_id
+        description: "Top-level category of the product."
+      - name: level1_category_name
+        description: "Name of that category."
+      - name: product_status
+        description: "draft, pending_review, active when on sale, delisted by the seller, or banned by the platform."
+      - name: orders_30d
+        description: "Orders with the product in the last 30 days."
+      - name: units_sold_30d
+        description: "Units sold in the last 30 days."
+      - name: sales_usd_30d
+        description: "Value of the lines sold in the last 30 days, in US dollars."
+      - name: page_views_30d
+        description: "Times the product page was opened in the last 30 days."
+      - name: visitors_30d
+        description: "Daily visitors of the product page added up over the last 30 days. A user who came on two days counts twice."
+      - name: conversion_rate_30d
+        description: "orders_30d divided by visitors_30d, as a fraction (0.02 = 2%). Null when nobody looked."
+      - name: units_sold_90d
+        description: "Units sold in the last 90 days."
+      - name: sales_usd_90d
+        description: "Value of the lines sold in the last 90 days, in US dollars."
+      - name: return_rate_90d
+        description: "Units in return requests that ended in a refund divided by units sold, over the lines ordered in the last 90 days, as a fraction. Null when nothing sold."
+      - name: rating_count
+        description: "Published ratings of the product, over all time. 0 when none."
+      - name: rating_average
+        description: "Average stars of those ratings, 1 to 5. Null when there is none."
+      - name: sales_rank_in_category
+        description: "Rank of the product by sales_usd_30d among the products of the same top-level category and market, 1 for the best seller. Products with equal sales share a rank."
 
-  - name: kpi_daily
-    description: "One row per day with the figures management looks at first. Each figure is taken from the mart that owns it."
-    meta:
-      domain: finance
-      owner: finance
+  - name: traffic_funnel_daily
+    description: "One row per market, top-level category and day: from being shown to being bought. Traffic is as the tracking service reports it and the current day keeps changing until it ends. Orders count confirmed orders that are not cancelled, by the day they were placed. Days are in the market's time zone. The key is market_code, activity_date and level1_category_id."
     columns:
-      - name: date_day
-        description: "The day. Primary key."
+      - name: market_code
+        description: "Market of the shops listing the products."
+        data_tests:
+          - not_null
+      - name: activity_date
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: level1_category_id
+        description: "Top-level category of the products. Null for products missing from dim_products."
+      - name: level1_category_name
+        description: "Name of that category."
+      - name: impressions
+        description: "Times products of the category were shown in search results, category pages and recommendations."
+      - name: page_views
+        description: "Times a product page was opened."
+      - name: unique_visitors
+        description: "Product page visitors, added up over the products. A user who looked at two products counts twice."
+      - name: add_to_carts
+        description: "Times a product was added to a cart."
+      - name: orders
+        description: "Different orders with a product of the category. 0 when none."
+      - name: units_sold
+        description: "Units sold."
+      - name: view_rate
+        description: "page_views divided by impressions, as a fraction (0.05 = 5%)."
+      - name: add_to_cart_rate
+        description: "add_to_carts divided by page_views, as a fraction."
+      - name: cart_to_order_rate
+        description: "orders divided by add_to_carts, as a fraction. Can exceed 1, because buy-now purchases skip the cart."
+      - name: conversion_rate
+        description: "orders divided by unique_visitors, as a fraction."
+
+  - name: cart_abandonment
+    description: "One row per market, platform and month: what became of the carts started in the month. Amounts are in US dollars, at the rate of the day the cart was started. Months are in the market's time zone. The key is market_code, month_start and platform."
+    columns:
+      - name: market_code
+        description: "Market of the users' accounts. Null for carts whose user is missing from the users table."
+      - name: month_start
+        description: "First day of the month the carts were started in."
+        data_tests:
+          - not_null
+      - name: platform
+        description: "Where the carts were filled: android, ios or web."
+        data_tests:
+          - not_null
+      - name: carts
+        description: "Carts started."
+      - name: checked_out
+        description: "Of those, carts that were checked out."
+      - name: abandoned
+        description: "Of those, carts abandoned: a week passed without activity."
+      - name: still_active
+        description: "Of those, carts neither checked out nor abandoned yet."
+      - name: checkout_rate
+        description: "checked_out divided by carts, as a fraction (0.3 = 30%)."
+      - name: abandonment_rate
+        description: "abandoned divided by carts, as a fraction."
+      - name: abandoned_value_usd
+        description: "Value of the items left in the abandoned carts, in US dollars."
+      - name: average_abandoned_value_usd
+        description: "abandoned_value_usd divided by abandoned."
+
+  - name: new_vs_returning_daily
+    description: "One row per market and day: sales from buyers making their first purchase and from buyers who had bought before. A purchase is a confirmed order that is not cancelled, and a buyer is new on the day of their first one. Amounts are in US dollars. order_date is in the market's time zone. The key is market_code with order_date."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, order_date]
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: order_date
+        description: "Calendar day the orders were placed."
+        data_tests:
+          - not_null
+      - name: new_buyers
+        description: "Buyers whose first purchase was that day."
+      - name: returning_buyers
+        description: "Buyers who bought that day and had bought on an earlier day."
+      - name: new_buyer_orders
+        description: "Orders of the new buyers that day, including any further orders after their first."
+      - name: returning_buyer_orders
+        description: "Orders of the returning buyers."
+      - name: new_buyer_gmv_usd
+        description: "Value of the goods on the new buyers' orders, in US dollars."
+      - name: returning_buyer_gmv_usd
+        description: "Value of the goods on the returning buyers' orders, in US dollars."
+      - name: returning_share_of_gmv
+        description: "returning_buyer_gmv_usd as a share of the day's total, as a fraction (0.7 = 70%)."
+
+  - name: buyer_lifetime_value
+    description: "One row per market and month of first purchase: what the buyers who started that month were worth in the 30, 90 and 180 days from their first order. A purchase is a confirmed order that is not cancelled, and the first order itself counts. A window longer than days_since_cohort_closed is still filling. Amounts are in US dollars. Months are in the market's time zone. The key is market_code with cohort_month."
+    columns:
+      - name: market_code
+        description: "Market the buyers shop in."
+        data_tests:
+          - not_null
+      - name: cohort_month
+        description: "First day of the month the buyers made their first purchase."
+        data_tests:
+          - not_null
+      - name: buyers
+        description: "Buyers whose first purchase was in the cohort month."
+      - name: days_since_cohort_closed
+        description: "Days from the last day of the cohort month to the newest order date in the market. Negative while the month is still running."
+      - name: average_orders_30d
+        description: "Average purchases per buyer in the 30 days from their first order."
+      - name: average_spend_usd_30d
+        description: "Average paid per buyer in those 30 days, in US dollars: goods less vouchers and coins, plus shipping."
+      - name: average_orders_90d
+        description: "Average purchases per buyer in the 90 days from their first order."
+      - name: average_spend_usd_90d
+        description: "Average paid per buyer in those 90 days, in US dollars."
+      - name: average_orders_180d
+        description: "Average purchases per buyer in the 180 days from their first order."
+      - name: average_spend_usd_180d
+        description: "Average paid per buyer in those 180 days, in US dollars."
+
+  - name: user_growth_daily
+    description: "One row per market, day, platform and source: accounts created and how many of them went on to buy. A purchase is a confirmed order that is not cancelled. Recent days are still filling: users who signed up less than 30 days ago have not had 30 days to buy. signup_date is in the market's time zone. The key is market_code, signup_date, signup_platform and signup_source."
+    columns:
+      - name: market_code
+        description: "Country site the accounts were opened on."
+        data_tests:
+          - not_null
+      - name: signup_date
+        description: "Calendar day the accounts were created."
+        data_tests:
+          - not_null
+      - name: signup_platform
+        description: "Where the accounts were created: android, ios or web."
+      - name: signup_source
+        description: "What brought the users: organic, referral, paid_ads or affiliate."
+      - name: sign_ups
+        description: "Accounts created."
+      - name: ordered_within_7d
+        description: "Of those, users whose first purchase came within 7 days of signing up."
+      - name: ordered_within_30d
+        description: "Of those, users whose first purchase came within 30 days of signing up."
+      - name: ordered_ever
+        description: "Of those, users who have bought at all."
+      - name: conversion_rate_7d
+        description: "ordered_within_7d divided by sign_ups, as a fraction (0.1 = 10%)."
+      - name: conversion_rate_30d
+        description: "ordered_within_30d divided by sign_ups, as a fraction."
+
+  - name: voucher_funnel
+    description: "One row per market, month, issuer and type of voucher: how many were offered, claimed and used, and what the discounts cost. Vouchers are counted in the month they start. The counts are running totals as of the last load. Cost counts uses on confirmed orders that are not cancelled, in US dollars. Months are in the market's time zone. The key is market_code, month_start, issuer_type and voucher_type."
+    columns:
+      - name: market_code
+        description: "Market the vouchers are valid in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month the vouchers start in."
+        data_tests:
+          - not_null
+      - name: issuer_type
+        description: "platform or shop: who issued the vouchers and pays for the discount."
+        data_tests:
+          - not_null
+      - name: voucher_type
+        description: "fixed_amount off, percentage off, or free_shipping."
+        data_tests:
+          - not_null
+      - name: vouchers
+        description: "Vouchers that start in the month."
+      - name: quantity_issued
+        description: "How many times those vouchers can be claimed in all."
+      - name: claimed
+        description: "Times they have been claimed so far."
+      - name: used
+        description: "Times they have been used on an order so far, as the voucher system counts it."
+      - name: claim_rate
+        description: "claimed divided by quantity_issued, as a fraction (0.6 = 60%)."
+      - name: use_rate
+        description: "used divided by claimed, as a fraction."
+      - name: uses_on_sales
+        description: "Uses on confirmed orders that are not cancelled. 0 when none."
+      - name: discount_usd
+        description: "What those uses took off, in US dollars: the cost to whoever issued the vouchers."
+
+  - name: coin_economy_monthly
+    description: "One row per market and month: loyalty coins earned by reason, spent and expired, and the coins outstanding at the end of the month. One coin is worth one hundredth of a US dollar. Months are in the time zone of the users' market. The key is market_code with month_start."
+    columns:
+      - name: market_code
+        description: "Market of the users' accounts."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: users
+        description: "Different users whose coins changed in the month."
+      - name: earned_on_orders
+        description: "Coins given for completed orders."
+      - name: earned_on_reviews
+        description: "Coins given for reviews."
+      - name: earned_on_check_ins
+        description: "Coins given for daily check-ins."
+      - name: given_back
+        description: "Coins returned to users for cancelled orders they had spent coins on."
+      - name: spent
+        description: "Coins spent at checkout, as a positive number."
+      - name: expired
+        description: "Coins that expired unused, as a positive number."
+      - name: net_change
+        description: "Change of the coins in circulation over the month: earned and given back, less spent and expired."
+      - name: coins_outstanding
+        description: "Coins users held at the end of the month: every change up to and including the month added up. The platform's liability, in coins."
+      - name: outstanding_value_usd
+        description: "coins_outstanding in US dollars, at one hundredth of a dollar a coin."
+
+  - name: affiliate_leaderboard
+    description: "One row per affiliate with a conversion in the last 90 days: what their links sold and earned, ranked within their market. The 90 days end on the newest order date in the market, not on today's date, and count by the day the order was placed. Amounts are in US dollars."
+    columns:
+      - name: affiliate_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: user_id
+        description: "The affiliate's account."
+      - name: market_code
+        description: "Market the affiliate promotes in."
+      - name: tier
+        description: "standard, premium or key_opinion_leader. Higher tiers earn a higher commission."
+      - name: main_channel
+        description: "Where the affiliate mostly shares links: tiktok, facebook, instagram, youtube, blog or messaging."
+      - name: follower_count
+        description: "Audience size the affiliate declared."
+      - name: affiliate_status
+        description: "active or suspended."
+      - name: conversions
+        description: "Order lines bought after a click on the affiliate's link, in any status, rejected ones included."
+      - name: orders
+        description: "Different orders those lines belong to."
+      - name: sales_usd
+        description: "Value of those lines, in US dollars, rejected conversions included."
+      - name: commission_usd
+        description: "Commission on the conversions that are approved or paid, in US dollars. Pending and rejected conversions add nothing."
+      - name: rejection_rate
+        description: "Share of the conversions rejected because the order was cancelled or returned, as a fraction (0.1 = 10%)."
+      - name: sales_rank
+        description: "Rank of the affiliate by sales_usd within their market, 1 for the highest. Affiliates with equal sales share a rank."
+
+  - name: ad_keyword_performance
+    description: "One row per market, keyword and month with at least one paid click from the keyword: what search advertising on the term cost, next to how often buyers searched it. Clicks that did not come from a keyword are left out. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start and keyword."
+    columns:
+      - name: market_code
+        description: "Market of the advertising shops."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: keyword
+        description: "Search term bid on, lower case."
+        data_tests:
+          - not_null
+      - name: advertisers
+        description: "Different shops that paid for a click from the keyword in the month."
+      - name: clicks
+        description: "Paid clicks on ads shown for the keyword."
+      - name: spend_usd
+        description: "What those clicks cost the sellers, in US dollars at the rate of the day of each click."
+      - name: cost_per_click_usd
+        description: "spend_usd divided by clicks, to four decimals."
+      - name: searches
+        description: "Times buyers searched the term in the month. Null when the term is not among the most searched, which are the only ones the tracking service keeps."
+      - name: result_clicks
+        description: "Times a result of such a search was clicked, paid or not. Null with searches."
+      - name: ad_clicks_per_search
+        description: "clicks divided by searches, as a fraction (0.05 = one paid click for every twenty searches). Null with searches."
+
+  - name: seller_onboarding_funnel
+    description: "One row per market and month: the shops opened that month, how many have since been verified, listed a product and made a sale, and how long each step took from opening. A sale is a confirmed order that is not cancelled. Months are in the market's time zone. The key is market_code with month_start."
+    columns:
+      - name: market_code
+        description: "Market the shops sell in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month the shops were opened in."
+        data_tests:
+          - not_null
+      - name: shops_opened
+        description: "Shops opened in the month."
+      - name: shops_verified
+        description: "Of those, shops that have passed verification: gone from pending_review to active."
+      - name: shops_with_listing
+        description: "Of those, shops with at least one product that has gone on sale."
+      - name: shops_with_sale
+        description: "Of those, shops that have made a sale."
+      - name: verified_share
+        description: "shops_verified divided by shops_opened, as a fraction (0.8 = 80%)."
+      - name: listing_share
+        description: "shops_with_listing divided by shops_opened, as a fraction."
+      - name: sale_share
+        description: "shops_with_sale divided by shops_opened, as a fraction."
+      - name: average_days_to_verify
+        description: "Average days from opening to verification, over the shops verified."
+      - name: average_days_to_first_listing
+        description: "Average days from opening to the first product going on sale, over the shops with one."
+      - name: average_days_to_first_sale
+        description: "Average days from opening to the first sale, over the shops with one."
+
+  - name: seller_payouts_monthly
+    description: "One row per market and month: what went into and out of sellers' wallets. Amounts are given in the market's currency and, with the suffix _usd, in US dollars at the rate of the day of each transaction. Months are in the market's time zone. The key is market_code with month_start."
+    columns:
+      - name: market_code
+        description: "Market the shops sell in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: currency_code
+        description: "Currency of the amounts without the _usd suffix."
+      - name: shops_paid
+        description: "Different shops that received order income in the month."
+      - name: order_income
+        description: "Income from settled orders released to wallets."
+      - name: withdrawals
+        description: "Money sellers sent to their banks, as a positive amount."
+      - name: ad_top_ups
+        description: "Ad credit bought from wallets, as a positive amount."
+      - name: penalties
+        description: "Penalties taken from wallets, as a positive amount."
+      - name: adjustments
+        description: "Adjustments: positive when money was added, negative when taken. Failed withdrawals come back as adjustments."
+      - name: order_income_usd
+        description: "order_income in US dollars."
+      - name: withdrawals_usd
+        description: "withdrawals in US dollars."
+      - name: ad_top_ups_usd
+        description: "ad_top_ups in US dollars."
+      - name: penalties_usd
+        description: "penalties in US dollars."
+      - name: adjustments_usd
+        description: "adjustments in US dollars."
+
+  - name: shipping_subsidy
+    description: "One row per market, service level and month: who paid for delivery. Counts settled orders by the month their money was released. What buyers paid and what the platform added go to the seller, and what the carrier charged is taken from the seller, so the difference is what sellers gained or lost on delivery. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start and service_level."
+    columns:
+      - name: market_code
+        description: "Market the shops sell in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month the orders were settled in."
+        data_tests:
+          - not_null
+      - name: service_level
+        description: "economy, standard, express, same_day or cross_border. Null for a delivery service missing from the logistics channels table."
+      - name: settled_orders
+        description: "Orders settled in the month."
+      - name: paid_by_buyers_usd
+        description: "Delivery charges buyers paid after shipping discounts, in US dollars."
+      - name: platform_rebate_usd
+        description: "What the platform added towards delivery, mainly the value of free-shipping vouchers, in US dollars."
+      - name: carrier_cost_usd
+        description: "What carriers charged for the parcels, in US dollars."
+      - name: difference_usd
+        description: "paid_by_buyers_usd plus platform_rebate_usd less carrier_cost_usd. Negative when sellers paid part of the delivery themselves."
+      - name: platform_share_of_cost
+        description: "platform_rebate_usd divided by carrier_cost_usd, as a fraction (0.3 = 30%)."
+      - name: rebate_per_order_usd
+        description: "platform_rebate_usd divided by settled_orders."
+
+  - name: chat_response_performance
+    description: "One row per market, month and kind of shop: how shops answered the chats buyers started in the month. The marketplace asks for an answer from a person within 12 hours. Months are in the market's time zone. The key is market_code, month_start and shop_type."
+    columns:
+      - name: market_code
+        description: "Market the shops sell in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: shop_type
+        description: "standard, preferred or mall, as the shop is now. Null for shops missing from dim_shops."
+      - name: chats
+        description: "Chats buyers started."
+      - name: chats_answered
+        description: "Of those, chats a person at the shop answered, however late."
+      - name: chats_answered_in_time
+        description: "Of those, chats a person at the shop answered within 12 hours."
+      - name: response_rate
+        description: "chats_answered_in_time divided by chats, as a fraction (0.8 = 80%)."
+      - name: average_first_response_minutes
+        description: "Average minutes until a person first answered, over the chats answered."
+      - name: median_first_response_minutes
+        description: "Median minutes until a person first answered, over the chats answered. Approximate."
+      - name: auto_reply_share
+        description: "Share of the chats in which the shop's automatic reply answered first, as a fraction."
+      - name: pre_sale_share
+        description: "Share of the chats that were not about an order: questions before buying, as a fraction."
+
+  - name: dispute_analysis
+    description: "One row per market, reason and month: return and refund requests sellers contested, how the platform decided them and how long they took. Counts requests by the day buyers raised them. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start and return_reason."
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: return_reason
+        description: "not_received, wrong_item, damaged, not_as_described, missing_parts, counterfeit or changed_mind."
+        data_tests:
+          - not_null
+      - name: requests
+        description: "Requests raised in the month, disputed or not."
+      - name: disputed
+        description: "Of those, requests the seller contested, so that the platform had to decide."
+      - name: dispute_rate
+        description: "disputed divided by requests, as a fraction (0.1 = 10%)."
+      - name: disputed_refunded
+        description: "Disputed requests that ended in a refund to the buyer."
+      - name: disputed_rejected
+        description: "Disputed requests that were rejected."
+      - name: disputed_open
+        description: "Disputed requests not yet refunded, rejected or cancelled."
+      - name: buyer_win_rate
+        description: "disputed_refunded divided by the disputed requests that were refunded or rejected, as a fraction."
+      - name: disputed_refund_usd
+        description: "What buyers got back on the disputed requests, in US dollars."
+      - name: average_hours_to_resolve_disputed
+        description: "Average hours from request to resolution, over the disputed requests that are resolved."
+      - name: average_hours_to_resolve_undisputed
+        description: "The same over the requests that were not disputed, for comparison."
+
+  - name: inventory_health
+    description: "One row per market and top-level category: the stock position now. Counts variants still offered, of products on sale, with their stock added up over the seller's own stock and the fulfilment centres. Not a history. The key is market_code with level1_category_id."
+    columns:
+      - name: market_code
+        description: "Market of the shops holding the stock."
+        data_tests:
+          - not_null
+      - name: level1_category_id
+        description: "Top-level category of the products. Null for products in a category that is not level 3."
+      - name: level1_category_name
+        description: "Name of that category."
+      - name: variants
+        description: "Variants counted."
+      - name: in_stock
+        description: "Variants with more units than their reorder point."
+      - name: low_stock
+        description: "Variants with stock left, at or below their reorder point."
+      - name: out_of_stock
+        description: "Variants with no unit left."
+      - name: out_of_stock_share
+        description: "out_of_stock divided by variants, as a fraction (0.05 = 5%)."
+      - name: units_on_hand
+        description: "Units available to sell now."
+      - name: stock_value
+        description: "Units on hand times each variant's current selling price, in the market's currency. A sales value, not a cost."
+      - name: stock_value_usd
+        description: "stock_value in US dollars, at the latest exchange rate."
+
+  - name: fulfilment_centre_activity
+    description: "One row per fulfilment centre: who keeps stock there, how much, and what it shipped in the last 30 days. The 30 days end on the newest order date in the centre's market, not on today's date."
+    columns:
+      - name: fulfilment_centre_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: market_code
+        description: "Market the centre serves."
+      - name: fulfilment_centre_code
+        description: "Short code used on labels, for example FC-VN-HCM."
+      - name: fulfilment_centre_name
+        description: "Full name of the centre."
+      - name: city
+        description: "City where the centre is."
+      - name: is_active
+        description: "False once the centre is closed."
+      - name: shops
+        description: "Different shops with stock records at the centre now. 0 when none."
+      - name: variants
+        description: "Different variants with a stock record at the centre, whether or not units are left."
+      - name: units_held
+        description: "Units on hand at the centre now."
+      - name: out_of_stock_variants
+        description: "Of the variants, those with no unit left at the centre."
+      - name: parcels_30d
+        description: "Parcels that left the centre in the last 30 days, by the day shipment was arranged."
+      - name: shipping_shops_30d
+        description: "Different shops those parcels were shipped for."
+
+  - name: payment_failure_analysis
+    description: "One row per market, payment method, month and failure reason: payment attempts that failed, as a share of all attempts with the method that month. Counts attempts by the day they were made. Expired attempts, where the buyer never paid, are not failures. Amounts are in US dollars. Months are in the market's time zone. The key is market_code, month_start, payment_method_id and failure_reason."
+    columns:
+      - name: market_code
+        description: "Market the purchases were made in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: payment_method_id
+        description: "The payment method."
+        data_tests:
+          - not_null
+      - name: payment_method_name
+        description: "Name of the method shown at checkout."
+      - name: payment_method_type
+        description: "cod (cash on delivery), e_wallet, card, bank_transfer or pay_later."
+      - name: failure_reason
+        description: "Why the attempts failed, for example insufficient_funds or bank_declined. unknown when no reason was recorded."
+        data_tests:
+          - not_null
+      - name: failed_attempts
+        description: "Attempts that failed for this reason."
+      - name: attempts
+        description: "All payment attempts with the method in the month, in any status. The same on every row of the method and month."
+      - name: share_of_attempts
+        description: "failed_attempts divided by attempts, as a fraction (0.02 = 2%)."
+      - name: failed_amount_usd
+        description: "Amount of the failed attempts, in US dollars."
+
+  - name: price_change_activity
+    description: "One row per market, month and reason: how often sellers' prices went up and down, and by how much. The first price of a variant and changes that left the price the same are left out. Months are in the market's time zone. The key is market_code, month_start and change_reason."
+    columns:
+      - name: market_code
+        description: "Market the shops sell in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: change_reason
+        description: "seller_update, shop_promotion or campaign."
+        data_tests:
+          - not_null
+      - name: price_rises
+        description: "Price changes upwards."
+      - name: price_cuts
+        description: "Price changes downwards."
+      - name: average_rise_percent
+        description: "Average size of the rises, as a percentage of the old price (10.00 = 10%). Null when there was none."
+      - name: average_cut_percent
+        description: "Average size of the cuts, as a positive percentage of the old price (10.00 = a cut of 10%). Null when there was none."
+      - name: variants_changed
+        description: "Different variants whose price changed."
+      - name: shops
+        description: "Different shops that changed a price."
+
+  - name: shop_promotion_performance
+    description: "One row per market and month: what sold at the prices of sellers' own promotions, and the discount sellers gave for it. Counts order lines on confirmed orders that are not cancelled, by the month the order was placed. Amounts are in US dollars. Months are in the market's time zone. The key is market_code with month_start."
+    columns:
+      - name: market_code
+        description: "Market the orders were placed in."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_tests:
+          - not_null
+      - name: promotion_lines
+        description: "Order lines sold at a shop promotion price."
+      - name: promotion_orders
+        description: "Different orders with such a line."
+      - name: promotion_shops
+        description: "Different shops that sold at a promotion price."
+      - name: promotion_units
+        description: "Units sold at a promotion price."
+      - name: promotion_gmv_usd
+        description: "Value of those lines at the price paid, in US dollars."
+      - name: seller_discount_usd
+        description: "What the promotion prices took off the list price on those lines, in US dollars. Borne by the sellers."
+      - name: discount_rate
+        description: "seller_discount_usd divided by the list-price value of those lines, as a fraction (0.2 = 20%)."
+      - name: share_of_gmv
+        description: "promotion_gmv_usd as a share of the value of all lines sold in the market that month, as a fraction."
+
+  - name: executive_summary_monthly
+    description: "One row per month for the whole marketplace, all markets together, in US dollars. Sales count confirmed orders that are not cancelled by the month they were placed, each in its market's time zone. Fees are counted in the month an order was settled, advertising in the month of the spend. The newest month is still running, so its figures and its growth are not yet comparable with a full month."
+    columns:
+      - name: month_start
+        description: "First day of the month. Primary key."
         data_tests:
           - unique
           - not_null
       - name: orders
-        description: "Orders placed."
-      - name: completed_orders
-        description: "Orders that are paid, shipped or delivered."
-        meta:
-          glossary_term: CompletedOrder
-      - name: net_revenue
-        description: "Goods after discounts on completed orders."
-        meta:
-          glossary_term: NetRevenue
+        description: "Confirmed orders that are not cancelled."
         data_tests:
           - not_null
-      - name: average_order_value
-        description: "Net revenue per completed order."
-        meta:
-          glossary_term: AverageOrderValue
-      - name: gross_margin
-        description: "Net revenue minus cost of goods."
-        meta:
-          glossary_term: GrossMargin
-      - name: gross_margin_rate
-        description: "Gross margin as a share of net revenue."
-        meta:
-          glossary_term: GrossMarginRate
-      - name: refunded_amount
-        description: "Refunds paid out on the day."
-        meta:
-          glossary_term: RefundedAmount
-      - name: buying_customers
-        description: "Different customers with a completed order."
-        meta:
-          glossary_term: BuyingCustomers
-      - name: new_customers
-        description: "Customers whose first ever order was placed on the day."
-        meta:
-          glossary_term: NewCustomers
-      - name: cart_conversion_rate
-        description: "Share of the carts started on the day that became orders."
-        meta:
-          glossary_term: CartConversionRate
-      - name: parcels_delivered
-        description: "Parcels delivered on the day."
-      - name: on_time_delivery_rate
-        description: "Share of those delivered on or before the promised date."
-        meta:
-          glossary_term: OnTimeDeliveryRate
-      - name: returns_requested
-        description: "Returns customers asked for on the day."
-      - name: tickets_opened
-        description: "Support requests opened on the day."
-      - name: average_satisfaction
-        description: "Average support rating for those requests, 1 to 5."
-        meta:
-          glossary_term: CustomerSatisfaction
+      - name: buyers
+        description: "Different users with such an order."
+      - name: selling_shops
+        description: "Different shops with such an order."
+      - name: gmv_usd
+        description: "Value of the goods on those orders, in US dollars."
+      - name: average_order_value_usd
+        description: "gmv_usd divided by orders."
+      - name: commission_usd
+        description: "Commission on the orders settled in the month."
+      - name: service_fee_usd
+        description: "Service fees for the free-shipping and cashback programmes on the orders settled in the month."
+      - name: transaction_fee_usd
+        description: "Payment handling fees on the orders settled in the month."
+      - name: ad_revenue_usd
+        description: "What sellers spent on advertising in the month."
+      - name: revenue_usd
+        description: "commission_usd, service_fee_usd, transaction_fee_usd and ad_revenue_usd added up: what the platform earned."
+      - name: take_rate
+        description: "What the platform keeps of each dollar sold, as a fraction (0.08 = 8%): the three fees divided by the goods value of the orders settled in the month, plus ad revenue divided by gmv_usd. Null when no order was settled or sold in the month."
+      - name: gmv_growth
+        description: "Change of gmv_usd on the month before, as a fraction (0.1 = 10% more). Null for the first month."
+      - name: orders_growth
+        description: "Change of orders on the month before, as a fraction."
+      - name: buyers_growth
+        description: "Change of buyers on the month before, as a fraction."
+      - name: revenue_growth
+        description: "Change of revenue_usd on the month before, as a fraction."

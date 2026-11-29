@@ -29,5 +29,5 @@
 #}
 {% macro delete_rows_deleted_at_source(source_table, key) -%}
     DELETE FROM {{ this }}
-    WHERE {{ key }} IN (SELECT {{ key }} FROM {{ source('silver_shop', source_table) }} WHERE _is_deleted)
+    WHERE {{ key }} IN (SELECT {{ key }} FROM {{ source('silver_marketplace', source_table) }} WHERE _is_deleted)
 {%- endmacro %}

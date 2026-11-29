@@ -1,0 +1,16 @@
+# The packages the app asks for by name. requirements.txt is generated from
+# this file and pins these and everything they pull in:
+#
+#   uv pip compile requirements.in -o requirements.txt \
+#     --python-version 3.12 --python-platform linux --no-header
+#
+# The API.
+fastapi
+uvicorn
+# Make uvicorn's event loop and HTTP parser native; it picks them up by itself.
+uvloop
+httptools
+# MySQL-protocol client with a connection pool: how the app talks to StarRocks.
+asyncmy
+# HTTP client for the load test's http mode.
+aiohttp

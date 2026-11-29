@@ -1,41 +1,49 @@
-{{ config(
-    materialized='incremental',
-    incremental_strategy='merge',
-    unique_key='shipment_id',
-    partition_by=['months(shipment_date)'],
-    post_hook="{{ delete_rows_deleted_at_source('shipments', 'shipment_id') }}"
-) }}
+{{ config(partition_by=['months(ship_date)']) }}
 
-WITH
-{% if is_incremental() %}
-changed AS (
-    SELECT shipment_id FROM {{ source('silver_shop', 'shipments') }} WHERE {{ changed_since_last_run() }}
-),
-{% endif %}
-
-shipments AS (
-    SELECT * FROM {{ ref('stg_shop__shipments') }}
-    {{ only_changed('shipment_id') }}
+-- One row per parcel.
+WITH scans AS (
+    SELECT
+        shipment_id,
+        COUNT(*) AS scans,
+        COUNT_IF(event_code = 'delivery_attempt_failed') AS failed_attempts
+    FROM {{ ref('stg_marketplace__shipment_tracking_events') }}
+    GROUP BY shipment_id
 )
 
 SELECT
-    shipment_id,
-    order_id,
-    warehouse_id,
-    carrier_id,
-    shipment_status,
-    shipping_cost,
-    requested_at,
-    CAST(requested_at AS DATE) AS shipment_date,
-    shipped_at,
-    promised_delivery_date,
-    delivered_at,
-    ROUND((UNIX_TIMESTAMP(shipped_at) - UNIX_TIMESTAMP(requested_at)) / 86400, 2) AS days_to_ship,
-    ROUND((UNIX_TIMESTAMP(delivered_at) - UNIX_TIMESTAMP(shipped_at)) / 86400, 2) AS days_in_transit,
-    delivered_at IS NOT NULL AS is_delivered,
-    -- Known once the parcel has arrived.
-    CASE WHEN delivered_at IS NOT NULL THEN CAST(delivered_at AS DATE) <= promised_delivery_date END AS is_on_time,
-    -- Late if it arrived after the promised date, or has not arrived and the date has passed.
-    COALESCE(CAST(delivered_at AS DATE), CURRENT_DATE()) > promised_delivery_date AS is_late,
-    CURRENT_TIMESTAMP() AS _refreshed_at
-FROM shipments
+    s.shipment_id,
+    s.order_id,
+    o.user_id,
+    o.shop_id,
+    o.market_code,
+    s.logistics_channel_id,
+    c.carrier_name,
+    c.service_level,
+    s.tracking_number,
+    s.shipment_status,
+    s.shipment_status = 'delivered' AS is_delivered,
+    s.shipment_status IN ('delivery_failed', 'returning', 'returned_to_sender') AS is_delivery_failed,
+    s.handover_method,
+    s.fulfilment_centre_id,
+    o.is_cod,
+    s.cod_amount,
+    s.weight_grams,
+    s.shipping_cost,
+    ROUND(s.shipping_cost * o.usd_rate, 2) AS shipping_cost_usd,
+    s.delivery_attempts,
+    COALESCE(n.failed_attempts, 0) AS failed_delivery_scans,
+    COALESCE(n.scans, 0) AS scans,
+    CAST(FROM_UTC_TIMESTAMP(s.created_at, m.timezone) AS DATE) AS ship_date,
+    s.created_at AS arranged_at,
+    s.picked_up_at,
+    s.delivered_at,
+    o.is_late_shipment,
+    ROUND((UNIX_TIMESTAMP(s.delivered_at) - UNIX_TIMESTAMP(s.picked_up_at)) / 86400, 2) AS days_in_transit,
+    -- Against the slowest delivery the service promises.
+    (UNIX_TIMESTAMP(s.delivered_at) - UNIX_TIMESTAMP(s.picked_up_at)) / 86400 <= c.max_days AS is_on_time
+FROM {{ ref('stg_marketplace__shipments') }} AS s
+INNER JOIN {{ ref('fct_orders') }} AS o ON o.order_id = s.order_id
+INNER JOIN {{ ref('stg_marketplace__markets') }} AS m ON m.market_code = o.market_code
+LEFT JOIN {{ ref('stg_marketplace__logistics_channels') }} AS c ON c.logistics_channel_id = s.logistics_channel_id
+LEFT JOIN scans AS n ON n.shipment_id = s.shipment_id
+ORDER BY CAST(DATE_TRUNC('month', CAST(FROM_UTC_TIMESTAMP(s.created_at, m.timezone) AS DATE)) AS DATE), o.market_code, o.shop_id, CAST(FROM_UTC_TIMESTAMP(s.created_at, m.timezone) AS DATE)

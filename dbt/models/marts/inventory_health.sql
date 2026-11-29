@@ -1,52 +1,35 @@
-WITH stock AS (
+{{ config(tags=['daily']) }}
+
+-- Stock now per market and top-level category: variants in stock, low and out of stock, and what the stock would sell for.
+WITH variants AS (
     SELECT
-        product_id,
-        SUM(quantity_on_hand) AS stock_on_hand,
-        SUM(quantity_reserved) AS stock_reserved,
-        SUM(stock_value) AS stock_value,
-        COUNT_IF(is_out_of_stock) AS warehouses_out_of_stock
-    FROM {{ ref('fct_inventory_levels') }}
-    GROUP BY product_id
-),
-
-recent_sales AS (
-    SELECT product_id, SUM(quantity_out) AS units_sold_30d
-    FROM {{ ref('fct_inventory_movements') }}
-    WHERE movement_type = 'sale' AND movement_date >= DATE_SUB(CURRENT_DATE(), 30)
-    GROUP BY product_id
-),
-
-on_order AS (
-    SELECT product_id, SUM(quantity_ordered) AS units_on_order
-    FROM {{ ref('fct_purchase_order_items') }}
-    WHERE purchase_order_status = 'sent'
-    GROUP BY product_id
+        l.variant_id,
+        p.market_code,
+        p.level1_category_id,
+        p.level1_category_name,
+        SUM(l.quantity_on_hand) AS quantity_on_hand,
+        SUM(l.reorder_point) AS reorder_point,
+        SUM(l.stock_value_at_price) AS stock_value
+    FROM {{ ref('fct_inventory_levels') }} AS l
+    INNER JOIN {{ ref('dim_variants') }} AS v ON v.variant_id = l.variant_id
+    INNER JOIN {{ ref('dim_products') }} AS p ON p.product_id = v.product_id
+    WHERE v.is_active AND p.product_status = 'active'
+    GROUP BY l.variant_id, p.market_code, p.level1_category_id, p.level1_category_name
 )
 
 SELECT
-    p.product_id,
-    p.sku,
-    p.product_name,
-    p.category_name,
-    p.supplier_name,
-    p.is_active,
-    COALESCE(s.stock_on_hand, 0) AS stock_on_hand,
-    COALESCE(s.stock_reserved, 0) AS stock_reserved,
-    COALESCE(s.stock_value, 0) AS stock_value,
-    COALESCE(s.warehouses_out_of_stock, 0) AS warehouses_out_of_stock,
-    COALESCE(r.units_sold_30d, 0) AS units_sold_30d,
-    COALESCE(o.units_on_order, 0) AS units_on_order,
-    -- How long the stock lasts at the rate of the last 30 days.
-    ROUND(s.stock_on_hand / NULLIF(r.units_sold_30d / 30, 0), 1) AS days_of_cover,
-    CASE
-        WHEN COALESCE(s.stock_on_hand, 0) = 0 THEN 'out of stock'
-        WHEN COALESCE(r.units_sold_30d, 0) = 0 THEN 'no recent sales'
-        WHEN s.stock_on_hand / (r.units_sold_30d / 30) < 7 THEN 'critical'
-        WHEN s.stock_on_hand / (r.units_sold_30d / 30) < 21 THEN 'low'
-        WHEN s.stock_on_hand / (r.units_sold_30d / 30) > 90 THEN 'overstocked'
-        ELSE 'healthy'
-    END AS stock_status
-FROM {{ ref('dim_products') }} AS p
-LEFT JOIN stock AS s ON s.product_id = p.product_id
-LEFT JOIN recent_sales AS r ON r.product_id = p.product_id
-LEFT JOIN on_order AS o ON o.product_id = p.product_id
+    v.market_code,
+    v.level1_category_id,
+    v.level1_category_name,
+    COUNT(*) AS variants,
+    COUNT_IF(v.quantity_on_hand > v.reorder_point) AS in_stock,
+    COUNT_IF(v.quantity_on_hand > 0 AND v.quantity_on_hand <= v.reorder_point) AS low_stock,
+    COUNT_IF(v.quantity_on_hand = 0) AS out_of_stock,
+    ROUND(COUNT_IF(v.quantity_on_hand = 0) / NULLIF(COUNT(*), 0), 4) AS out_of_stock_share,
+    SUM(v.quantity_on_hand) AS units_on_hand,
+    ROUND(SUM(v.stock_value), 2) AS stock_value,
+    ROUND(SUM(v.stock_value) * MAX(m.latest_usd_rate), 2) AS stock_value_usd
+FROM variants AS v
+LEFT JOIN {{ ref('dim_markets') }} AS m ON m.market_code = v.market_code
+GROUP BY v.market_code, v.level1_category_id, v.level1_category_name
+ORDER BY v.market_code, v.level1_category_id

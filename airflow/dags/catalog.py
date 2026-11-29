@@ -14,17 +14,22 @@ DATAHUB = "/opt/venvs/datahub/bin"
 RECIPES = "/opt/platform/datahub/recipes"
 ENRICH = f"{DATAHUB}/python /opt/platform/datahub/enrich_catalog.py"
 
+# DATAHUB_LINEAGE_ENABLED in .env. When it is false the DAG has no schedule.
+DATAHUB_ENABLED = os.environ.get("AIRFLOW__DATAHUB__ENABLED", "true").lower() == "true"
+
 DAG_DOC = """
 ### DataHub catalog refresh
 
 Loads metadata into DataHub so the catalog matches what the pipelines just
 built: what exists, what it means, who owns it and where it comes from.
 
-**Schedule:** runs after every successful `transform_gold` run.
+**Schedule:** runs after every successful `transform_gold` run. When DataHub is
+switched off (`DATAHUB_LINEAGE_ENABLED=false` in `.env`) it has no schedule and
+does not run.
 
 | Task | What it does |
 |---|---|
-| `datahub_enabled` | Skips the whole run when DataHub is switched off (`DATAHUB_LINEAGE_ENABLED=false` in `.env`) |
+| `datahub_enabled` | Skips the whole run if it is started by hand while DataHub is switched off |
 | `organisation` | The business areas (domains), the teams and people who own data, and the tags |
 | `glossary` | The business glossary: what each term means and how each metric is calculated |
 | `source_database` | Tables, columns, keys and descriptions of the source Postgres |
@@ -44,7 +49,8 @@ edited by hand in DataHub; a change made there is overwritten by the next run.
 ENABLED_DOC = """
 Checks whether DataHub is in use. Returns false, which skips every later task,
 when `DATAHUB_LINEAGE_ENABLED=false` in `.env`. That is the setting to use when
-the `datahub` profile is not running.
+the `datahub` profile is not running. With that setting the DAG is not scheduled
+either, so this only matters for a run started by hand.
 """
 
 ORGANISATION_DOC = """
@@ -119,7 +125,7 @@ def ingest(task_id: str, recipe: str) -> BashOperator:
 with DAG(
     dag_id="catalog_datahub",
     description="Metadata, glossary, ownership and lineage for DataHub, triggered by the dbt run.",
-    schedule=[GOLD_ASSET],
+    schedule=[GOLD_ASSET] if DATAHUB_ENABLED else None,
     start_date=datetime(2026, 1, 1),
     catchup=False,
     max_active_runs=1,
@@ -130,7 +136,7 @@ with DAG(
 
     @task.short_circuit(doc_md=ENABLED_DOC)
     def datahub_enabled() -> bool:
-        return os.environ.get("AIRFLOW__DATAHUB__ENABLED", "true").lower() == "true"
+        return DATAHUB_ENABLED
 
     organisation = BashOperator(task_id="organisation", bash_command=f"{ENRICH} organisation", doc_md=ORGANISATION_DOC)
     enrichment = BashOperator(task_id="enrichment", bash_command=f"{ENRICH} datasets", doc_md=ENRICHMENT_DOC)

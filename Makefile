@@ -7,7 +7,9 @@ COMPOSE := docker compose
 SPARK_EXEC := docker exec edp-kyuubi-1
 SUBMIT := $(SPARK_EXEC) spark-submit --driver-memory 512m --conf spark.driver.host=kyuubi --conf spark.ui.enabled=false
 JOBS := /opt/platform/spark/jobs
-SOURCE ?= shop
+SOURCE ?= marketplace
+# Every optional group, so that down and clean also reach the ones switched off in .env.
+ALL_PROFILES := --profile airflow --profile cdc --profile datahub --profile traffic --profile starrocks
 SCHEMA ?= public
 N ?= 5
 
@@ -33,7 +35,7 @@ up: init ## Start everything selected by COMPOSE_PROFILES in .env
 	@$(MAKE) --no-print-directory urls
 
 down: ## Stop everything, keeping all data
-	$(COMPOSE) --profile airflow --profile cdc --profile datahub --profile traffic down
+	$(COMPOSE) $(ALL_PROFILES) down
 
 restart: down up ## Stop and start
 
@@ -54,6 +56,8 @@ urls: ## Print the UIs and where to find their logins
 	echo "  RustFS console   http://localhost:$$RUSTFS_CONSOLE_PORT           user: $$RUSTFS_ACCESS_KEY  password: RUSTFS_SECRET_KEY in .env"; \
 	echo "  Spark master     http://localhost:$$SPARK_MASTER_UI_PORT"; \
 	echo "  SQL (JDBC)       jdbc:hive2://localhost:$$SQL_PORT   or: make sql"; \
+	echo "  Insights         http://localhost:$$INSIGHTS_PORT           the merchant dashboard; pick a shop, there is no login"; \
+	echo "  StarRocks        mysql -h 127.0.0.1 -P $$STARROCKS_SQL_PORT -u $$STARROCKS_APP_USER -p   or: make serve-sql   (UI: http://localhost:$$STARROCKS_UI_PORT)"; \
 	echo "  Source Postgres  localhost:$$PROD_PG_PORT                    or: make psql-prod"; \
 	echo ""
 
@@ -63,23 +67,37 @@ passwords: ## Print the generated logins for the UIs and databases
 	echo "  Airflow            $$AIRFLOW_ADMIN_USER / $$AIRFLOW_ADMIN_PASSWORD"; \
 	echo "  DataHub            datahub / $$DATAHUB_ADMIN_PASSWORD"; \
 	echo "  RustFS console     $$RUSTFS_ACCESS_KEY / $$RUSTFS_SECRET_KEY"; \
+	echo "  StarRocks          $$STARROCKS_APP_USER / $$STARROCKS_APP_PASSWORD   (read-only; administrator: root / $$STARROCKS_ROOT_PASSWORD)"; \
 	echo "  Source Postgres    $$PROD_PG_USER / $$PROD_PG_PASSWORD   (localhost:$$PROD_PG_PORT, database $$PROD_PG_DB)"; \
 	echo "  Metadata Postgres  $$META_PG_USER / $$META_PG_PASSWORD   (localhost:$$META_PG_PORT)"; \
 	echo ""
 
 clean: ## Stop everything and DELETE all data (asks first)
 	@read -r -p "This deletes every volume: source data, lakehouse, metadata. Type 'delete' to continue: " answer; \
-	if [ "$$answer" = "delete" ]; then $(COMPOSE) --profile airflow --profile cdc --profile datahub --profile traffic down -v; else echo "Cancelled."; fi
+	if [ "$$answer" = "delete" ]; then $(COMPOSE) $(ALL_PROFILES) down -v; else echo "Cancelled."; fi
 
 # ------------------------------------------------------------------- explore
 
 sql: ## Open a SQL prompt on the lakehouse
 	docker exec -it edp-kyuubi-1 kyuubi-beeline -u jdbc:hive2://kyuubi:10009 -n $$USER --silent=true
 
+serve-sql: ## Open a SQL prompt on StarRocks, the serving engine, as the read-only application user
+	@set -a; . ./.env; set +a; docker exec -it -e MYSQL_PWD="$$STARROCKS_APP_PASSWORD" edp-starrocks-1 mysql -h 127.0.0.1 -P 9030 -u "$$STARROCKS_APP_USER" -D lakehouse.serving
+
+# How the load test is run: MODE=sql asks StarRocks directly, MODE=http goes through the insights API.
+MODE ?= sql
+LEVELS ?= 1,10,25,50,100
+DURATION ?= 30
+
+loadtest: ## Measure queries per second and response times of the dashboard's questions: make loadtest [MODE=sql|http] [LEVELS=1,10,25,50,100] [DURATION=30]
+	@mkdir -p apps/insights/loadtest/results
+	$(COMPOSE) run --rm --no-deps -v "$(CURDIR)/apps/insights/loadtest/results:/results" insights \
+	  python -m loadtest --mode $(MODE) --api-url http://edp-insights-1:8000 --levels $(LEVELS) --duration $(DURATION) --output /results/$(MODE).json
+
 psql-prod: ## Open psql on the source database
 	@set -a; . ./.env; set +a; docker exec -it edp-postgres-prod-1 psql -U $$PROD_PG_USER -d $$PROD_PG_DB
 
-traffic: ## Watch the simulated shop activity (the traffic service writes to the source continuously)
+traffic: ## Watch the simulated marketplace activity (the traffic service writes to the source continuously)
 	$(COMPOSE) logs -f --tail 20 traffic
 
 traffic-stop: ## Pause the simulated activity
@@ -94,7 +112,7 @@ kafka-topics: ## List Kafka topics and how many messages each holds
 	@docker exec edp-kafka-1 /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --exclude-internal-topics 2>/dev/null \
 	  | awk -F: '{n[$$1] += $$3} END {for (t in n) printf "  %-42s %d\n", t, n[t]}' | sort
 
-kafka-tail: ## Show a topic's last N messages, then follow it: make kafka-tail TOPIC=shop.public.orders [N=5]
+kafka-tail: ## Show a topic's last N messages, then follow it: make kafka-tail TOPIC=marketplace.public.orders [N=5]
 	@test -n "$(TOPIC)" || { echo "Usage: make kafka-tail TOPIC=<topic> [N=5]"; exit 1; }
 	@./scripts/kafka-tail.sh "$(TOPIC)" "$(N)" $(KAFKA_TAIL_ARGS)
 
@@ -103,12 +121,12 @@ cdc-status: ## Show the Debezium connector, how far it is behind the source, and
 	  | python3 -c "import sys, json; d = json.load(sys.stdin); print('  ' + d['name'] + ': ' + d['connector']['state'] + ', task ' + ', '.join(t['state'] for t in d['tasks']))"
 	@echo "Replication slot on the source"; set -a; . ./.env; set +a; \
 	docker exec edp-postgres-prod-1 psql -U $$PROD_PG_USER -d $$PROD_PG_DB -Atc \
-	  "SELECT '  ' || slot_name || ': active=' || active || ', behind the source by ' || PG_SIZE_PRETTY(PG_WAL_LSN_DIFF(PG_CURRENT_WAL_LSN(), confirmed_flush_lsn)) FROM pg_replication_slots"
+	  "SELECT '  ' || slot_name || ': active=' || active || ', state=' || COALESCE(wal_status, 'unknown') || ' (lost means Postgres dropped it), behind the source by ' || PG_SIZE_PRETTY(PG_WAL_LSN_DIFF(PG_CURRENT_WAL_LSN(), confirmed_flush_lsn)) FROM pg_replication_slots"
 	@echo "Topics (messages)"; $(MAKE) --no-print-directory kafka-topics | grep -E "^  $(SOURCE)\."
 
 # ------------------------------------------- run pipeline steps without Airflow
 
-run-batch: ## Batch ingestion to bronze (SOURCE=shop)
+run-batch: ## Batch ingestion to bronze (SOURCE=marketplace)
 	$(SUBMIT) $(JOBS)/ingest_batch.py --source $(SOURCE)
 
 connector: ## Create or update the Debezium connector from sources.yml
@@ -127,13 +145,13 @@ cdc-snapshot: ## Have Debezium re-read every row of a cdc table: make cdc-snapsh
 run-silver: ## Build silver from bronze (ARGS=--full-refresh rebuilds it from all of bronze)
 	$(SUBMIT) $(JOBS)/build_silver.py --source $(SOURCE) $(ARGS)
 
-run-dbt: ## dbt build of gold and marts (needs the airflow profile)
+run-dbt: ## dbt build of gold, marts and serving, the daily marts included (needs the airflow profile)
 	docker exec edp-airflow-scheduler-1 bash -c 'cd /opt/platform/dbt && /opt/venvs/dbt/bin/dbt build --target-path /opt/platform/state/dbt/target --log-path /opt/platform/state/dbt/logs'
 
 run-maintenance: ## Compact tables and expire old snapshots
 	$(SUBMIT) $(JOBS)/maintain_tables.py
 
 dags: ## Unpause every DAG
-	@for dag in ingest_$(SOURCE)_batch ingest_$(SOURCE)_cdc transform_gold catalog_datahub maintain_lakehouse; do \
+	@for dag in ingest_$(SOURCE)_batch ingest_$(SOURCE)_cdc transform_gold transform_marts_daily catalog_datahub maintain_lakehouse; do \
 	  docker exec edp-airflow-scheduler-1 airflow dags unpause $$dag >/dev/null 2>&1 && echo "  unpaused $$dag"; \
 	done

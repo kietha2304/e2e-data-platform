@@ -1,0 +1,185 @@
+version: 2
+
+sources:
+  - name: silver_marketplace
+    description: >
+      Current state of the marketplace source system, one row per primary key, built
+      by the platform's Spark jobs. Rows deleted at the source are kept and
+      flagged with _is_deleted. Every column carries the description it has in
+      the source database.
+    schema: silver
+    tables:
+      - name: markets
+        identifier: marketplace_markets
+        description: "The country sites the marketplace runs. Batch ingestion, full reload."
+      - name: exchange_rates
+        identifier: marketplace_exchange_rates
+        description: "Daily exchange rate of each market currency to the US dollar, loaded once a day by the finance system. Batch ingestion, full reload."
+      - name: categories
+        identifier: marketplace_categories
+        description: "The category tree, three levels deep and shared by all markets. Batch ingestion, full reload."
+      - name: brands
+        identifier: marketplace_brands
+        description: "Brands that products can be listed under. Batch ingestion, full reload."
+      - name: logistics_channels
+        identifier: marketplace_logistics_channels
+        description: "The delivery services a buyer can choose in each market: a carrier at a service level. Batch ingestion, full reload."
+      - name: payment_methods
+        identifier: marketplace_payment_methods
+        description: "The ways a buyer can pay in each market. Batch ingestion, full reload."
+      - name: commission_rates
+        identifier: marketplace_commission_rates
+        description: "What the marketplace charges a seller on each sale: a rate per market, top-level category and kind of shop, over a period. Batch ingestion, full reload."
+      - name: users
+        identifier: marketplace_users
+        description: "Accounts. Batch ingestion, incremental on updated_at."
+      - name: user_addresses
+        identifier: marketplace_user_addresses
+        description: "Delivery addresses saved by users. Batch ingestion, incremental on updated_at."
+      - name: shops
+        identifier: marketplace_shops
+        description: "Shops: the sellers on the marketplace. Batch ingestion, incremental on updated_at."
+      - name: shop_staff
+        identifier: marketplace_shop_staff
+        description: "Who may work in a shop's seller centre, and as what. Batch ingestion, incremental on updated_at."
+      - name: shop_status_history
+        identifier: marketplace_shop_status_history
+        description: "Every change of a shop's status: verification, holidays, suspensions and closures. Batch ingestion, incremental on changed_at."
+      - name: shop_follows
+        identifier: marketplace_shop_follows
+        description: "Users following shops. Batch ingestion, incremental on updated_at."
+      - name: products
+        identifier: marketplace_products
+        description: "Product listings. Batch ingestion, incremental on updated_at."
+      - name: product_variants
+        identifier: marketplace_product_variants
+        description: "The versions of a product a buyer chooses between, such as a colour and size. Batch ingestion, incremental on updated_at."
+      - name: product_price_history
+        identifier: marketplace_product_price_history
+        description: "Every change of a variant's selling price. Batch ingestion, incremental on changed_at."
+      - name: product_status_history
+        identifier: marketplace_product_status_history
+        description: "Every change of a listing's status: review, delisting and bans. Batch ingestion, incremental on changed_at."
+      - name: fulfilment_centres
+        identifier: marketplace_fulfilment_centres
+        description: "The marketplace's own warehouses, which store and ship stock for shops that use fulfilment by the platform. Batch ingestion, full reload."
+      - name: inventory_levels
+        identifier: marketplace_inventory_levels
+        description: "Stock on hand now for each variant, in one place: the seller's own stock or a fulfilment centre. CDC."
+      - name: inventory_movements
+        identifier: marketplace_inventory_movements
+        description: "The stock ledger: one row for every change of a variant's stock in one place. Batch ingestion, incremental on created_at."
+      - name: platform_campaigns
+        identifier: marketplace_platform_campaigns
+        description: "Sales events run by the marketplace in a market, such as 9.9, 11.11 and payday sales. Batch ingestion, full reload."
+      - name: campaign_products
+        identifier: marketplace_campaign_products
+        description: "Variants that shops have enrolled in a platform campaign, with the price and stock they commit to it. Batch ingestion, incremental on updated_at."
+      - name: shop_promotions
+        identifier: marketplace_shop_promotions
+        description: "Promotions a seller runs in their own shop and pays for: price discounts, bundle deals and add-on deals. Batch ingestion, incremental on updated_at."
+      - name: shop_promotion_items
+        identifier: marketplace_shop_promotion_items
+        description: "The variants in a shop promotion and the price each sells at while it runs. Batch ingestion, incremental on created_at."
+      - name: vouchers
+        identifier: marketplace_vouchers
+        description: "Vouchers buyers claim and then use at checkout. Batch ingestion, incremental on updated_at."
+      - name: voucher_claims
+        identifier: marketplace_voucher_claims
+        description: "A voucher saved to a user's wallet. Batch ingestion, incremental on updated_at."
+      - name: order_vouchers
+        identifier: marketplace_order_vouchers
+        description: "The vouchers used on an order and what each took off. Batch ingestion, incremental on created_at."
+      - name: coin_transactions
+        identifier: marketplace_coin_transactions
+        description: "The ledger of loyalty coins: earned on completed orders, reviews and daily check-ins, spent at checkout, and expired. Batch ingestion, incremental on created_at."
+      - name: ad_campaigns
+        identifier: marketplace_ad_campaigns
+        description: "Advertising campaigns sellers run on the marketplace, paid per click from prepaid ad credit. Batch ingestion, incremental on updated_at."
+      - name: ads
+        identifier: marketplace_ads
+        description: "The products promoted in an ad campaign. Batch ingestion, incremental on updated_at."
+      - name: ad_keywords
+        identifier: marketplace_ad_keywords
+        description: "The search terms a search ad bids on, and the bid for each. Batch ingestion, incremental on updated_at."
+      - name: ad_clicks
+        identifier: marketplace_ad_clicks
+        description: "Every paid click on an ad. Batch ingestion, incremental on clicked_at."
+      - name: ad_daily_stats
+        identifier: marketplace_ad_daily_stats
+        description: "What each ad did per day and placement, as the ad system reports it. Batch ingestion, incremental on updated_at."
+      - name: ad_credit_transactions
+        identifier: marketplace_ad_credit_transactions
+        description: "The ledger of a shop's prepaid advertising credit: top-ups, free credit from the platform, each day's ad spend, and refunds. Batch ingestion, incremental on created_at."
+      - name: affiliates
+        identifier: marketplace_affiliates
+        description: "Users in the affiliate programme: they share product links and earn commission on the orders that follow. Batch ingestion, incremental on updated_at."
+      - name: affiliate_conversions
+        identifier: marketplace_affiliate_conversions
+        description: "Order lines bought after a click on an affiliate's link, and the commission the platform owes the affiliate for them. Batch ingestion, incremental on updated_at."
+      - name: live_sessions
+        identifier: marketplace_live_sessions
+        description: "Live-stream selling sessions held by shops. Batch ingestion, incremental on updated_at."
+      - name: carts
+        identifier: marketplace_carts
+        description: "Shopping carts. CDC."
+      - name: cart_items
+        identifier: marketplace_cart_items
+        description: "The variants in a cart. CDC."
+      - name: checkouts
+        identifier: marketplace_checkouts
+        description: "What a buyer pays for in one go. CDC."
+      - name: orders
+        identifier: marketplace_orders
+        description: "Orders: what one buyer bought from one shop in one checkout. CDC."
+      - name: order_items
+        identifier: marketplace_order_items
+        description: "The lines of an order: one variant, its quantity and the price it sold at. CDC."
+      - name: order_status_history
+        identifier: marketplace_order_status_history
+        description: "Every change of an order's status. CDC."
+      - name: payments
+        identifier: marketplace_payments
+        description: "Payment attempts. CDC."
+      - name: refunds
+        identifier: marketplace_refunds
+        description: "Money given back to buyers: for a paid order that was cancelled, or for a return that was accepted. CDC."
+      - name: product_daily_traffic
+        identifier: marketplace_product_daily_traffic
+        description: "How many buyers saw and looked at each product per day, as the tracking service reports it. Batch ingestion, incremental on updated_at."
+      - name: shipments
+        identifier: marketplace_shipments
+        description: "Parcels. CDC."
+      - name: shipment_tracking_events
+        identifier: marketplace_shipment_tracking_events
+        description: "The scans of a parcel on its way, as the carrier reports them. Batch ingestion, incremental on event_at."
+      - name: returns
+        identifier: marketplace_returns
+        description: "Return and refund requests buyers raise after delivery, before the order completes. CDC."
+      - name: return_items
+        identifier: marketplace_return_items
+        description: "The order lines, and how many units of each, a return request covers. CDC."
+      - name: order_settlements
+        identifier: marketplace_order_settlements
+        description: "The settlement of an order with its shop, written when the order completes and the money held in escrow is released to the seller's wallet. Batch ingestion, incremental on created_at."
+      - name: shop_wallet_transactions
+        identifier: marketplace_shop_wallet_transactions
+        description: "The ledger of a seller's wallet: income from settled orders, withdrawals to the bank, ad credit bought from the wallet, adjustments and penalties. Batch ingestion, incremental on created_at."
+      - name: shop_withdrawals
+        identifier: marketplace_shop_withdrawals
+        description: "Transfers from a seller's wallet to their bank account, on request or on the weekly automatic payout. Batch ingestion, incremental on updated_at."
+      - name: product_reviews
+        identifier: marketplace_product_reviews
+        description: "Ratings buyers give a product after their order completes, one per order line. Batch ingestion, incremental on updated_at."
+      - name: chat_conversations
+        identifier: marketplace_chat_conversations
+        description: "Chats between a buyer and a shop, one row per conversation with its message counts. Batch ingestion, incremental on updated_at."
+      - name: support_tickets
+        identifier: marketplace_support_tickets
+        description: "Requests for help that buyers and sellers send to the marketplace's own support team. Batch ingestion, incremental on updated_at."
+      - name: shop_penalty_points
+        identifier: marketplace_shop_penalty_points
+        description: "Penalty points the marketplace gives shops for breaking its rules. Batch ingestion, incremental on issued_at."
+      - name: search_keyword_daily
+        identifier: marketplace_search_keyword_daily
+        description: "What buyers searched for, per market and day, as the tracking service reports it. Batch ingestion, incremental on updated_at."

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Business Insights · Seller Centre</title>
+  <!-- No icon file: an empty one stops the browser asking for /favicon.ico. -->
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css?v=2">
+  <!-- The only thing loaded from outside. Pinned and checked against its
+       hash; if it cannot be loaded the charts fall back to their tables. -->
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"
+          integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ"
+          crossorigin="anonymous"></script>
+  <script defer src="/static/app.js?v=2"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 9.5 5.2 4h13.6L20 9.5a3 3 0 0 1-5.3 1.9 3.5 3.5 0 0 1-5.4 0A3 3 0 0 1 4 9.5Z"/>
+        <path d="M5.5 13.6V20h13v-6.4"/>
+      </svg>
+      <span class="brand-name">Seller Centre</span>
+      <span class="brand-section">Business Insights</span>
+    </a>
+    <div class="picker">
+      <label for="shop-search">Log in as</label>
+      <div class="picker-field">
+        <input id="shop-search" type="search" placeholder="Shop name or ID" autocomplete="off" spellcheck="false"
+               role="combobox" aria-expanded="false" aria-controls="shop-results" aria-autocomplete="list">
+        <ul id="shop-results" class="picker-results" role="listbox" hidden></ul>
+      </div>
+    </div>
+  </header>
+  <p class="demo-note">
+    Demo: there is no login here. The shop picker stands in for signing in, and anyone can open any shop.
+  </p>
+
+  <main>
+    <section id="chooser" class="chooser" hidden>
+      <h1>Choose a shop</h1>
+      <p id="chooser-message" class="muted">Pick one of the largest shops below, or search by name or ID above.</p>
+      <ul id="chooser-list" class="chooser-list"></ul>
+    </section>
+
+    <div id="dashboard" hidden>
+      <section id="shop-header" class="shop-header" aria-label="Shop"></section>
+
+      <section id="tiles" class="tiles" aria-label="Sales and orders"></section>
+
+      <div class="filter-row">
+        <div class="segmented" role="group" aria-label="Period">
+          <button type="button" data-days="7" aria-pressed="true">7 days</button>
+          <button type="button" data-days="30" aria-pressed="false">30 days</button>
+          <button type="button" data-days="90" aria-pressed="false">90 days</button>
+        </div>
+        <form id="range-form" class="range" aria-label="Date range" onsubmit="return false">
+          <label>From <input type="date" id="range-start" required></label>
+          <label>to <input type="date" id="range-end" required></label>
+          <button type="submit">Apply</button>
+        </form>
+        <span id="period-caption" class="muted"></span>
+        <span id="range-problem" class="range-problem" role="alert" hidden></span>
+      </div>
+
+      <div class="cards">
+        <section class="card card-wide" id="card-sales">
+          <h2>Sales trend</h2>
+          <div class="card-body"></div>
+        </section>
+        <section class="card" id="card-products">
+          <h2>Top products</h2>
+          <div class="card-body"></div>
+        </section>
+        <section class="card" id="card-traffic">
+          <h2>Traffic and conversion</h2>
+          <div class="card-body"></div>
+        </section>
+        <section class="card" id="card-ads">
+          <h2>Advertising</h2>
+          <div class="card-body"></div>
+        </section>
+        <section class="card" id="card-operations">
+          <h2>Operations health</h2>
+          <div class="card-body"></div>
+        </section>
+        <section class="card card-wide" id="card-wallet">
+          <h2>Wallet</h2>
+          <div id="wallet-balances" class="stat-row"></div>
+          <div class="card-body"></div>
+        </section>
+      </div>
+
+      <h2 class="group-heading">Right now</h2>
+      <div class="cards">
+        <section class="card" id="card-stock">
+          <h2>Stock alerts</h2>
+          <div class="card-body"></div>
+        </section>
+        <section class="card" id="card-ratings">
+          <h2>Ratings</h2>
+          <div class="card-body"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="page-footer">
+    <details id="query-details">
+      <summary id="query-summary">No queries yet.</summary>
+      <div class="table-scroll">
+        <table class="data-table" id="query-table"></table>
+      </div>
+    </details>
+  </footer>
+</body>
+</html>

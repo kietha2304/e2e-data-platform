@@ -9,13 +9,13 @@ For every table in the given namespaces:
   4. Delete files that no snapshot refers to any more.
 
 Time travel and rollback only reach back as far as the snapshot retention.
-Bronze and silver keep 7 days. Gold and marts keep 1 day: a table that is
+Bronze and silver keep 7 days. Gold, marts and serving keep 1 day: a table that is
 rebuilt in full every hour leaves a full copy behind each time, and they can
 always be rebuilt from silver.
 
-Usage:  spark-submit maintain_tables.py [--namespaces bronze,silver,gold,marts]
+Usage:  spark-submit maintain_tables.py [--namespaces bronze,silver,gold,marts,serving]
                                         [--snapshot-retention-days 7]
-                                        [--retention-overrides gold=1,marts=1]
+                                        [--retention-overrides gold=1,marts=1,serving=1]
                                         [--orphan-retention-days 3]
 """
 
@@ -69,10 +69,10 @@ def maintain(spark: SparkSession, catalog: str, table: str, snapshot_days: int, 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--namespaces", default="bronze,silver,gold,marts")
+    parser.add_argument("--namespaces", default="bronze,silver,gold,marts,serving")
     parser.add_argument("--snapshot-retention-days", type=int, default=7)
     parser.add_argument(
-        "--retention-overrides", default="gold=1,marts=1",
+        "--retention-overrides", default="gold=1,marts=1,serving=1",
         help="snapshot retention in days for single namespaces, as namespace=days,...",
     )
     parser.add_argument("--orphan-retention-days", type=int, default=3)

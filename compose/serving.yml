@@ -1,0 +1,110 @@
+# Serving: StarRocks, the SQL engine for applications, and the merchant insights
+# app that uses it.
+# Optional group "starrocks". It is a second way in to the lakehouse, next to
+# the SQL endpoint (Kyuubi): the endpoint is for people and for dbt, StarRocks
+# is for many short queries from an application. It stores no data of its own:
+# it reads the Iceberg tables through the Polaris catalog.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  starrocks:
+    image: starrocks/allin1-ubuntu:${STARROCKS_VERSION:-4.1.8}
+    profiles: [starrocks]
+    hostname: starrocks
+    restart: unless-stopped
+    depends_on:
+      polaris-setup:
+        condition: service_completed_successfully
+    environment:
+      # Sizes of the two processes, and the root password. starrocks/start.sh
+      # explains each.
+      FE_HEAP_MB: ${STARROCKS_FE_HEAP_MB:-768}
+      BE_MEM_LIMIT: ${STARROCKS_BE_MEM_LIMIT:-1536M}
+      ROOT_PASSWORD: ${STARROCKS_ROOT_PASSWORD:-}
+      MALLOC_ARENA_MAX: "2"
+    command: ["bash", "/start.sh"]
+    ports:
+      # SQL over the MySQL protocol: any MySQL client or driver connects here.
+      - "${HOST_BIND}:${STARROCKS_SQL_PORT:-9030}:9030"
+      # Web UI of the frontend: queries, sessions, configuration.
+      - "${HOST_BIND}:${STARROCKS_UI_PORT:-8030}:8030"
+    volumes:
+      # StarRocks's own state: its users and the catalog definition. No
+      # lakehouse data lives here.
+      - starrocks-meta:/data/deploy/starrocks/fe/meta
+      - starrocks-storage:/data/deploy/starrocks/be/storage
+      - ../starrocks/start.sh:/start.sh:ro
+    healthcheck:
+      test: ["CMD", "/data/deploy/health_check.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+    logging: *logging
+    mem_limit: ${STARROCKS_MEM_LIMIT:-3g}
+
+  # One-shot: sets the root password on a new install, defines the external
+  # catalog "lakehouse" and creates the read-only user applications log in as.
+  starrocks-setup:
+    image: starrocks/allin1-ubuntu:${STARROCKS_VERSION:-4.1.8}
+    profiles: [starrocks]
+    depends_on:
+      starrocks:
+        condition: service_healthy
+    environment:
+      STARROCKS_HOST: starrocks
+      STARROCKS_ROOT_PASSWORD: ${STARROCKS_ROOT_PASSWORD:-}
+      STARROCKS_APP_USER: ${STARROCKS_APP_USER:-app}
+      STARROCKS_APP_PASSWORD: ${STARROCKS_APP_PASSWORD:-}
+      POLARIS_URL: http://polaris:8181
+      POLARIS_CATALOG: ${POLARIS_CATALOG}
+      POLARIS_SERVING_CLIENT_ID: ${POLARIS_SERVING_CLIENT_ID:-}
+      POLARIS_SERVING_CLIENT_SECRET: ${POLARIS_SERVING_CLIENT_SECRET:-}
+      S3_ENDPOINT: http://rustfs:9000
+      S3_REGION: ${S3_REGION}
+    volumes:
+      - ../starrocks/setup.sh:/setup.sh:ro
+    entrypoint: ["/bin/bash", "/setup.sh"]
+    logging: *logging
+
+  # The merchant insights app: the dashboard a seller opens and the API behind
+  # it. It asks StarRocks a fixed set of questions, one shop at a time, and is
+  # the only thing a seller's browser talks to. The image also holds the load
+  # test (make loadtest).
+  insights:
+    image: edp/insights:latest
+    build:
+      context: ../apps/insights
+    profiles: [starrocks]
+    hostname: insights
+    restart: unless-stopped
+    depends_on:
+      starrocks-setup:
+        condition: service_completed_successfully
+    environment:
+      INSIGHTS_ENGINE_HOST: starrocks
+      INSIGHTS_ENGINE_PORT: "9030"
+      INSIGHTS_ENGINE_USER: ${STARROCKS_APP_USER:-app}
+      INSIGHTS_ENGINE_PASSWORD: ${STARROCKS_APP_PASSWORD:-}
+      INSIGHTS_TABLES: lakehouse.serving
+      INSIGHTS_POOL_SIZE: "20"
+      WEB_CONCURRENCY: "2"
+    ports:
+      - "${HOST_BIND}:${INSIGHTS_PORT:-8090}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    logging: *logging
+    mem_limit: 512m
+
+volumes:
+  starrocks-meta:
+  starrocks-storage:

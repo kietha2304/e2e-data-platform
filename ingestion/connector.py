@@ -7,7 +7,7 @@ before every CDC ingestion.
 A table added to an existing connector is captured from that moment on. The
 rows it already holds are loaded by the first run of spark/jobs/ingest_cdc.py.
 
-Usage:  python connector.py --source shop
+Usage:  python connector.py --source marketplace
 """
 
 from __future__ import annotations
@@ -65,8 +65,13 @@ def connector_config(name: str, source: dict) -> dict:
         "decimal.handling.mode": "string",
         "time.precision.mode": "connect",
         "tombstones.on.delete": "false",
-        # Lets the replication slot advance while the captured tables are quiet.
+        # Keeps the replication slot moving while the captured tables are quiet.
+        # Every minute Debezium updates one row of a table that is in the
+        # publication but not in the include list above: the change travels
+        # through the slot and is then dropped. Without it, log written for
+        # other tables piles up behind the slot until Postgres invalidates it.
         "heartbeat.interval.ms": "60000",
+        "heartbeat.action.query": f"UPDATE {schema}.{cdc.get('heartbeat_table', 'cdc_heartbeat')} SET beat_at = NOW() WHERE id = 1",
         # Listens for commands on a Kafka topic. `make cdc-snapshot` uses it to
         # have Debezium re-read a whole table, should bronze ever need it again.
         "signal.enabled.channels": "kafka",

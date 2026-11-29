@@ -17,10 +17,39 @@ models:
     staging:
       +materialized: ephemeral
     # Dimensions and facts shared across the company.
+    #
+    # Layout. dbt rebuilds these tables in full, so how the rows lie in the
+    # files is decided by the order they are written in. Every model ends with
+    # an ORDER BY. A fact with more than about a million rows is partitioned by
+    # the month of its date and sorted, inside each month, by market and then
+    # by the shop or user it is about; everything else is sorted by its key. A
+    # query for one month, one market or one shop then reads only the files,
+    # and inside them only the row groups, that can hold its rows. The
+    # properties below make the files keep that order: rows are not
+    # redistributed before being written, a task may keep one file open per
+    # month, and row groups are small enough to be skipped one by one.
     gold:
       +materialized: table
       +schema: gold
+      +tblproperties:
+        write.distribution-mode: none
+        write.spark.fanout.enabled: "true"
+        write.parquet.row-group-size-bytes: "8388608"
     # Datasets shaped for one consumer or question.
     marts:
       +materialized: table
       +schema: marts
+      +tblproperties:
+        write.distribution-mode: none
+        write.spark.fanout.enabled: "true"
+        write.parquet.row-group-size-bytes: "8388608"
+    # Tables an application reads for one shop or one buyer at a time. Each
+    # model ends with ORDER BY its tenant key, and the table is written without
+    # being redistributed, so the rows of one shop sit together and a query for
+    # that shop reads a small part of a file.
+    serving:
+      +materialized: table
+      +schema: serving
+      +tblproperties:
+        write.distribution-mode: none
+        write.parquet.row-group-size-bytes: "1048576"

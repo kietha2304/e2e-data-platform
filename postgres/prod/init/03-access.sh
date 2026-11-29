@@ -27,9 +27,26 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-S
   GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${CDC_DB_USER};
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ${CDC_DB_USER};
 
+  -- One row that Debezium updates every minute (heartbeat.action.query in
+  -- ingestion/connector.py). A replication slot only moves forward when a
+  -- change in a published table passes through it. While the captured tables
+  -- are quiet, log written for any other table piles up behind the slot, and
+  -- past max_slot_wal_keep_size Postgres drops the slot and CDC stops. This
+  -- row is that change. It is in the publication and not in sources.yml, so
+  -- nothing is ingested from it.
+  CREATE TABLE cdc_heartbeat (
+    id SMALLINT PRIMARY KEY,
+    beat_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  COMMENT ON TABLE cdc_heartbeat IS 'One row, updated every minute by the CDC connector so that its replication slot keeps moving while the captured tables are quiet. Not business data.';
+  COMMENT ON COLUMN cdc_heartbeat.id IS 'Always 1.';
+  COMMENT ON COLUMN cdc_heartbeat.beat_at IS 'When the connector last updated the row.';
+  INSERT INTO cdc_heartbeat (id) VALUES (1);
+  GRANT SELECT, UPDATE ON cdc_heartbeat TO ${CDC_DB_USER};
+
   -- Tables Debezium may read. Add a table here (ALTER PUBLICATION ... ADD TABLE)
   -- before listing it as cdc in ingestion/sources.yml.
   CREATE PUBLICATION edp_cdc FOR TABLE
-    carts, cart_items, orders, order_items, order_status_history, payments, refunds,
-    shipments, returns, return_items, inventory_levels;
+    carts, cart_items, checkouts, orders, order_items, order_status_history, payments, refunds,
+    shipments, returns, return_items, inventory_levels, cdc_heartbeat;
 SQL

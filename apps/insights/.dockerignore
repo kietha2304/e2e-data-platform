@@ -1,0 +1,6 @@
+# Only the code and the pins go into the image.
+**/__pycache__/
+**/*.pyc
+.venv/
+loadtest/results/
+README.md

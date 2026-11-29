@@ -1,58 +1,57 @@
 -- carts and cart_items of the last 30 days. Older carts are purged, as the
--- application would. About seven carts in ten never become an order.
+-- application would, which leaves older checkouts without their cart.
+-- Runs beside 20-lifecycle.sql.
 
 CREATE UNLOGGED TABLE seed.carts AS
-SELECT ROW_NUMBER() OVER (ORDER BY created_at) AS cart_id, *
+SELECT ROW_NUMBER() OVER (ORDER BY c.created_at, c.user_id) AS cart_id, c.*
 FROM (
-  -- The cart behind each recent order placed on the web or in the app.
-  SELECT o.customer_id, 'converted' AS status, o.channel, o.order_id,
-         o.ordered_at - INTERVAL '1 minute' * (3 + 90 * o.u_split * o.u_split) AS created_at,
-         o.ordered_at AS updated_at, NULL::INT AS n_items
-  FROM seed.orders AS o CROSS JOIN seed.params AS p
-  WHERE o.ordered_at > p.seeded_at - INTERVAL '30 days' AND o.channel <> 'marketplace'
+  -- The cart behind each recent checkout that was not a buy-now purchase.
+  SELECT c.checkout_id, c.user_id, c.market_code, c.platform, 'checked_out' AS status,
+         GREATEST(u.created_at + INTERVAL '30 seconds', c.ordered_at - INTERVAL '1 second' * (120 + 170000 * POWER(c.u_address, 4))) AS created_at,
+         c.ordered_at AS updated_at, NULL::INT AS n_items
+  FROM seed.checkouts AS c JOIN seed.users AS u USING (user_id) CROSS JOIN seed.params AS p
+  WHERE c.from_cart AND c.ordered_at > p.seeded_at - INTERVAL '30 days'
   UNION ALL
-  -- Carts that were filled and left. Those of the last day may still be open.
-  SELECT c.customer_id,
-         CASE WHEN c.created_at > c.seeded_at - INTERVAL '1 day' AND c.u_open < 0.7 THEN 'open' ELSE 'abandoned' END,
-         CASE WHEN c.u_channel < 0.6 THEN 'web' ELSE 'mobile_app' END,
-         NULL,
-         c.created_at,
-         LEAST(c.seeded_at, c.created_at + INTERVAL '1 minute' * (1 + 40 * c.u_open)),
-         1 + FLOOR(POWER(c.u_items, 1.6) * 4)::INT
+  -- Carts that were filled and left: one for every two checkouts. A cart is abandoned after a week without activity.
+  SELECT NULL, x.user_id, x.market_code, x.platform, CASE WHEN x.updated_at > x.seeded_at - INTERVAL '7 days' THEN 'active' ELSE 'abandoned' END,
+         x.created_at, x.updated_at, x.n_items
   FROM (
-    SELECT 1 + FLOOR(RANDOM() * d.n_customers_so_far)::BIGINT AS customer_id,
-           d.day_start + RANDOM() * d.day_fraction * INTERVAL '1 day' AS created_at,
-           RANDOM() AS u_open, RANDOM() AS u_channel, RANDOM() AS u_items, p.seeded_at
-    FROM seed.days AS d CROSS JOIN seed.params AS p
-    CROSS JOIN LATERAL GENERATE_SERIES(1, ROUND(2.1 * d.n_orders)::INT)
+    SELECT 100 * FLOOR(r.u_user * d.n_users_before / 100)::BIGINT + m.slots[1 + FLOOR(r.u_slot * m.share)::INT] AS user_id, d.market_code, p.seeded_at,
+           CASE WHEN r.u_platform < m.ios_share THEN 'ios' WHEN r.u_platform < m.ios_share + 0.13 THEN 'web' ELSE 'android' END AS platform,
+           d.day_start + INTERVAL '1 second' * (86400 * d.day_fraction * seed.time_of_day(r.u_time)) AS created_at,
+           LEAST(p.seeded_at, d.day_start + INTERVAL '1 second' * (86400 * d.day_fraction * seed.time_of_day(r.u_time) + 60 + 200000 * POWER(r.u_later, 4))) AS updated_at,
+           1 + FLOOR(POWER(r.u_items, 1.6) * 4)::INT AS n_items
+    FROM seed.days AS d JOIN seed.markets AS m USING (market_code) CROSS JOIN seed.params AS p
+    CROSS JOIN LATERAL (
+      SELECT RANDOM() AS u_user, RANDOM() AS u_slot, RANDOM() AS u_platform, RANDOM() AS u_time, RANDOM() AS u_later, RANDOM() AS u_items
+      FROM GENERATE_SERIES(1, ROUND(0.5 * d.n_checkouts)::INT)
+    ) AS r
     WHERE d.day_no >= 336
-  ) AS c
-) AS carts;
+  ) AS x
+) AS c;
+ANALYZE seed.carts;
 
-INSERT INTO carts (cart_id, customer_id, status, channel, order_id, created_at, updated_at)
-SELECT cart_id, customer_id, status, channel, order_id, created_at, updated_at
-FROM seed.carts
-ORDER BY cart_id;
+INSERT INTO carts (cart_id, user_id, platform, status, created_at, updated_at)
+SELECT cart_id, user_id, platform, status, created_at, updated_at FROM seed.carts ORDER BY cart_id;
 
-INSERT INTO cart_items (cart_item_id, cart_id, product_id, quantity, unit_price, created_at, updated_at)
-SELECT ROW_NUMBER() OVER (ORDER BY cart_id, line_no), cart_id, product_id, quantity, unit_price, created_at, created_at
+INSERT INTO cart_items (cart_item_id, cart_id, variant_id, quantity, unit_price, created_at, updated_at)
+SELECT ROW_NUMBER() OVER (ORDER BY l.cart_id, l.variant_id), l.cart_id, l.variant_id, l.quantity, l.unit_price, l.created_at, l.updated_at
 FROM (
-  -- A converted cart held what was ordered.
-  SELECT c.cart_id, i.line_no, i.product_id, i.quantity, i.unit_price, c.created_at
-  FROM seed.carts AS c JOIN seed.items AS i USING (order_id)
+  -- A checked-out cart held what was ordered; two lines of the same variant in different orders cannot happen, as a variant belongs to one shop.
+  SELECT c.cart_id, i.variant_id, i.quantity, i.unit_price, c.created_at, c.updated_at
+  FROM seed.carts AS c JOIN seed.orders_placed AS o USING (checkout_id) JOIN seed.items AS i USING (order_id)
   UNION ALL
-  SELECT l.cart_id, l.line_no, l.product_id, l.quantity, pr.unit_price, l.created_at
-  FROM (
-    SELECT DISTINCT ON (cart_id, product_id) *
-    FROM (
-      SELECT c.cart_id, c.created_at, g.line_no,
-             1 + ((1 + FLOOR(p.n_products * POWER(RANDOM(), 2.2))::BIGINT) * 7919) % p.n_products AS product_id,
-             1 + FLOOR(POWER(RANDOM(), 3) * 3)::INT AS quantity
-      FROM seed.carts AS c CROSS JOIN seed.params AS p
-      CROSS JOIN LATERAL GENERATE_SERIES(1, c.n_items) AS g(line_no)
-      WHERE c.order_id IS NULL
-    ) AS drawn
-    ORDER BY cart_id, product_id, line_no
-  ) AS l
-  JOIN products AS pr USING (product_id)
-) AS lines;
+  -- A cart that was left holds one to four variants from shops of the user's market, picked as order lines are.
+  SELECT DISTINCT ON (c.cart_id, v.variant_id) c.cart_id, v.variant_id, 1 + FLOOR(POWER(x.u_quantity, 3) * 3)::INT, v.price, c.created_at, c.created_at
+  FROM seed.carts AS c
+  JOIN (SELECT market_code, MAX(n_selling) AS n_selling FROM seed.shops GROUP BY market_code) AS n USING (market_code)
+  CROSS JOIN LATERAL GENERATE_SERIES(1, c.n_items) AS g
+  CROSS JOIN LATERAL (SELECT RANDOM() AS u_shop, RANDOM() AS u_product, RANDOM() AS u_variant, RANDOM() AS u_quantity WHERE g > 0) AS x
+  -- Blocks 0 and 1 of every three blocks of four ranks are the shops that are always open (see 13-accounts.sql).
+  CROSS JOIN LATERAL (SELECT FLOOR(n.n_selling * POWER(x.u_shop, 3))::INT AS r) AS k
+  JOIN seed.shops AS s ON s.market_code = c.market_code AND s.rank_no = CASE WHEN (k.r / 4) % 3 = 2 THEN k.r - 4 ELSE k.r END
+  CROSS JOIN LATERAL (SELECT FLOOR(s.n_products * POWER(x.u_product, 2.4))::INT AS pos) AS q
+  JOIN seed.products AS p ON p.product_id = s.first_product_id + CASE WHEN q.pos % 4 = 3 THEN q.pos - 1 ELSE q.pos END
+  JOIN seed.variants AS v ON v.variant_id = p.first_variant_id + FLOOR(p.n_variants * POWER(x.u_variant, 1.6))::INT
+  WHERE c.checkout_id IS NULL
+) AS l;

@@ -1,59 +1,120 @@
--- Unique keys and foreign keys.
+-- Foreign keys.
 --
--- The foreign keys are added NOT VALID, which is instant, and checked against
--- the loaded rows by the 91-*.sql sessions, which run side by side.
-
-CREATE UNIQUE INDEX warehouses_code_key ON warehouses (code);
-CREATE UNIQUE INDEX brands_name_key ON brands (name);
-CREATE UNIQUE INDEX promotions_code_key ON promotions (code);
+-- They are added NOT VALID, which is instant, and checked against the loaded
+-- rows by the 91-*.sql sessions, which run side by side.
+--
+-- Deleting a cart takes its items along and leaves its checkout without a
+-- cart. Nothing else is deleted through a foreign key: the application only
+-- ever adds to or updates the other tables.
 
 ALTER TABLE categories ADD CONSTRAINT categories_parent_category_id_fkey FOREIGN KEY (parent_category_id) REFERENCES categories (category_id) NOT VALID;
-ALTER TABLE warehouses ADD CONSTRAINT warehouses_country_code_fkey FOREIGN KEY (country_code) REFERENCES countries (country_code) NOT VALID;
-ALTER TABLE suppliers ADD CONSTRAINT suppliers_country_code_fkey FOREIGN KEY (country_code) REFERENCES countries (country_code) NOT VALID;
+ALTER TABLE logistics_channels ADD CONSTRAINT logistics_channels_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE payment_methods ADD CONSTRAINT payment_methods_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE fulfilment_centres ADD CONSTRAINT fulfilment_centres_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE platform_campaigns ADD CONSTRAINT platform_campaigns_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE search_keyword_daily ADD CONSTRAINT search_keyword_daily_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE commission_rates ADD CONSTRAINT commission_rates_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE commission_rates ADD CONSTRAINT commission_rates_category_id_fkey FOREIGN KEY (category_id) REFERENCES categories (category_id) NOT VALID;
+ALTER TABLE users ADD CONSTRAINT users_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE user_addresses ADD CONSTRAINT user_addresses_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE user_addresses ADD CONSTRAINT user_addresses_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE shops ADD CONSTRAINT shops_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE shops ADD CONSTRAINT shops_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE shop_staff ADD CONSTRAINT shop_staff_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE shop_staff ADD CONSTRAINT shop_staff_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE shop_status_history ADD CONSTRAINT shop_status_history_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE shop_follows ADD CONSTRAINT shop_follows_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE shop_follows ADD CONSTRAINT shop_follows_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE products ADD CONSTRAINT products_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
 ALTER TABLE products ADD CONSTRAINT products_category_id_fkey FOREIGN KEY (category_id) REFERENCES categories (category_id) NOT VALID;
 ALTER TABLE products ADD CONSTRAINT products_brand_id_fkey FOREIGN KEY (brand_id) REFERENCES brands (brand_id) NOT VALID;
-ALTER TABLE products ADD CONSTRAINT products_supplier_id_fkey FOREIGN KEY (supplier_id) REFERENCES suppliers (supplier_id) NOT VALID;
-ALTER TABLE product_price_history ADD CONSTRAINT product_price_history_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
-ALTER TABLE customers ADD CONSTRAINT customers_country_code_fkey FOREIGN KEY (country_code) REFERENCES countries (country_code) NOT VALID;
-ALTER TABLE customer_addresses ADD CONSTRAINT customer_addresses_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES customers (customer_id) NOT VALID;
-ALTER TABLE customer_addresses ADD CONSTRAINT customer_addresses_country_code_fkey FOREIGN KEY (country_code) REFERENCES countries (country_code) NOT VALID;
-
--- Deleting an order takes everything that hangs off it along. A cart, a
--- review or a support ticket outlives the order and only loses its link.
-ALTER TABLE orders ADD CONSTRAINT orders_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES customers (customer_id) NOT VALID;
-ALTER TABLE orders ADD CONSTRAINT orders_shipping_address_id_fkey FOREIGN KEY (shipping_address_id) REFERENCES customer_addresses (address_id) NOT VALID;
-ALTER TABLE orders ADD CONSTRAINT orders_promotion_id_fkey FOREIGN KEY (promotion_id) REFERENCES promotions (promotion_id) NOT VALID;
-ALTER TABLE order_items ADD CONSTRAINT order_items_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE order_items ADD CONSTRAINT order_items_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
-ALTER TABLE order_status_history ADD CONSTRAINT order_status_history_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE payments ADD CONSTRAINT payments_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE returns ADD CONSTRAINT returns_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE return_items ADD CONSTRAINT return_items_return_id_fkey FOREIGN KEY (return_id) REFERENCES returns (return_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE return_items ADD CONSTRAINT return_items_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES order_items (order_item_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE refunds ADD CONSTRAINT refunds_payment_id_fkey FOREIGN KEY (payment_id) REFERENCES payments (payment_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE refunds ADD CONSTRAINT refunds_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE refunds ADD CONSTRAINT refunds_return_id_fkey FOREIGN KEY (return_id) REFERENCES returns (return_id) ON DELETE SET NULL NOT VALID;
-ALTER TABLE shipments ADD CONSTRAINT shipments_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE shipments ADD CONSTRAINT shipments_warehouse_id_fkey FOREIGN KEY (warehouse_id) REFERENCES warehouses (warehouse_id) NOT VALID;
-ALTER TABLE shipments ADD CONSTRAINT shipments_carrier_id_fkey FOREIGN KEY (carrier_id) REFERENCES carriers (carrier_id) NOT VALID;
-ALTER TABLE carts ADD CONSTRAINT carts_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES customers (customer_id) NOT VALID;
-ALTER TABLE carts ADD CONSTRAINT carts_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE SET NULL NOT VALID;
+ALTER TABLE product_variants ADD CONSTRAINT product_variants_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
+ALTER TABLE product_price_history ADD CONSTRAINT product_price_history_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES product_variants (variant_id) NOT VALID;
+ALTER TABLE product_status_history ADD CONSTRAINT product_status_history_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
+ALTER TABLE inventory_levels ADD CONSTRAINT inventory_levels_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES product_variants (variant_id) NOT VALID;
+ALTER TABLE inventory_levels ADD CONSTRAINT inventory_levels_fulfilment_centre_id_fkey FOREIGN KEY (fulfilment_centre_id) REFERENCES fulfilment_centres (fulfilment_centre_id) NOT VALID;
+ALTER TABLE inventory_movements ADD CONSTRAINT inventory_movements_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES product_variants (variant_id) NOT VALID;
+ALTER TABLE inventory_movements ADD CONSTRAINT inventory_movements_fulfilment_centre_id_fkey FOREIGN KEY (fulfilment_centre_id) REFERENCES fulfilment_centres (fulfilment_centre_id) NOT VALID;
+ALTER TABLE inventory_movements ADD CONSTRAINT inventory_movements_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES order_items (order_item_id) NOT VALID;
+ALTER TABLE campaign_products ADD CONSTRAINT campaign_products_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES platform_campaigns (campaign_id) NOT VALID;
+ALTER TABLE campaign_products ADD CONSTRAINT campaign_products_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES product_variants (variant_id) NOT VALID;
+ALTER TABLE shop_promotions ADD CONSTRAINT shop_promotions_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE shop_promotion_items ADD CONSTRAINT shop_promotion_items_shop_promotion_id_fkey FOREIGN KEY (shop_promotion_id) REFERENCES shop_promotions (shop_promotion_id) NOT VALID;
+ALTER TABLE shop_promotion_items ADD CONSTRAINT shop_promotion_items_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES product_variants (variant_id) NOT VALID;
+ALTER TABLE vouchers ADD CONSTRAINT vouchers_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE vouchers ADD CONSTRAINT vouchers_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE voucher_claims ADD CONSTRAINT voucher_claims_voucher_id_fkey FOREIGN KEY (voucher_id) REFERENCES vouchers (voucher_id) NOT VALID;
+ALTER TABLE voucher_claims ADD CONSTRAINT voucher_claims_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE order_vouchers ADD CONSTRAINT order_vouchers_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE order_vouchers ADD CONSTRAINT order_vouchers_voucher_id_fkey FOREIGN KEY (voucher_id) REFERENCES vouchers (voucher_id) NOT VALID;
+ALTER TABLE coin_transactions ADD CONSTRAINT coin_transactions_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE coin_transactions ADD CONSTRAINT coin_transactions_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE ad_campaigns ADD CONSTRAINT ad_campaigns_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE ads ADD CONSTRAINT ads_ad_campaign_id_fkey FOREIGN KEY (ad_campaign_id) REFERENCES ad_campaigns (ad_campaign_id) NOT VALID;
+ALTER TABLE ads ADD CONSTRAINT ads_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
+ALTER TABLE ad_keywords ADD CONSTRAINT ad_keywords_ad_id_fkey FOREIGN KEY (ad_id) REFERENCES ads (ad_id) NOT VALID;
+ALTER TABLE ad_clicks ADD CONSTRAINT ad_clicks_ad_id_fkey FOREIGN KEY (ad_id) REFERENCES ads (ad_id) NOT VALID;
+ALTER TABLE ad_clicks ADD CONSTRAINT ad_clicks_ad_keyword_id_fkey FOREIGN KEY (ad_keyword_id) REFERENCES ad_keywords (ad_keyword_id) NOT VALID;
+ALTER TABLE ad_clicks ADD CONSTRAINT ad_clicks_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE ad_daily_stats ADD CONSTRAINT ad_daily_stats_ad_id_fkey FOREIGN KEY (ad_id) REFERENCES ads (ad_id) NOT VALID;
+ALTER TABLE ad_credit_transactions ADD CONSTRAINT ad_credit_transactions_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE affiliates ADD CONSTRAINT affiliates_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE affiliates ADD CONSTRAINT affiliates_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE affiliate_conversions ADD CONSTRAINT affiliate_conversions_affiliate_id_fkey FOREIGN KEY (affiliate_id) REFERENCES affiliates (affiliate_id) NOT VALID;
+ALTER TABLE affiliate_conversions ADD CONSTRAINT affiliate_conversions_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE affiliate_conversions ADD CONSTRAINT affiliate_conversions_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES order_items (order_item_id) NOT VALID;
+ALTER TABLE live_sessions ADD CONSTRAINT live_sessions_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE carts ADD CONSTRAINT carts_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
 ALTER TABLE cart_items ADD CONSTRAINT cart_items_cart_id_fkey FOREIGN KEY (cart_id) REFERENCES carts (cart_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE cart_items ADD CONSTRAINT cart_items_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
-
-ALTER TABLE inventory_levels ADD CONSTRAINT inventory_levels_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
-ALTER TABLE inventory_levels ADD CONSTRAINT inventory_levels_warehouse_id_fkey FOREIGN KEY (warehouse_id) REFERENCES warehouses (warehouse_id) NOT VALID;
-ALTER TABLE inventory_movements ADD CONSTRAINT inventory_movements_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
-ALTER TABLE inventory_movements ADD CONSTRAINT inventory_movements_warehouse_id_fkey FOREIGN KEY (warehouse_id) REFERENCES warehouses (warehouse_id) NOT VALID;
-ALTER TABLE inventory_movements ADD CONSTRAINT inventory_movements_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES order_items (order_item_id) ON DELETE SET NULL NOT VALID;
-ALTER TABLE inventory_movements ADD CONSTRAINT inventory_movements_purchase_order_item_id_fkey FOREIGN KEY (purchase_order_item_id) REFERENCES purchase_order_items (purchase_order_item_id) NOT VALID;
-ALTER TABLE purchase_orders ADD CONSTRAINT purchase_orders_supplier_id_fkey FOREIGN KEY (supplier_id) REFERENCES suppliers (supplier_id) NOT VALID;
-ALTER TABLE purchase_orders ADD CONSTRAINT purchase_orders_warehouse_id_fkey FOREIGN KEY (warehouse_id) REFERENCES warehouses (warehouse_id) NOT VALID;
-ALTER TABLE purchase_order_items ADD CONSTRAINT purchase_order_items_purchase_order_id_fkey FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders (purchase_order_id) ON DELETE CASCADE NOT VALID;
-ALTER TABLE purchase_order_items ADD CONSTRAINT purchase_order_items_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
-
+ALTER TABLE cart_items ADD CONSTRAINT cart_items_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES product_variants (variant_id) NOT VALID;
+ALTER TABLE checkouts ADD CONSTRAINT checkouts_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE checkouts ADD CONSTRAINT checkouts_cart_id_fkey FOREIGN KEY (cart_id) REFERENCES carts (cart_id) ON DELETE SET NULL NOT VALID;
+ALTER TABLE checkouts ADD CONSTRAINT checkouts_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE checkouts ADD CONSTRAINT checkouts_payment_method_id_fkey FOREIGN KEY (payment_method_id) REFERENCES payment_methods (payment_method_id) NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_checkout_id_fkey FOREIGN KEY (checkout_id) REFERENCES checkouts (checkout_id) NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_market_code_fkey FOREIGN KEY (market_code) REFERENCES markets (market_code) NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_shipping_address_id_fkey FOREIGN KEY (shipping_address_id) REFERENCES user_addresses (address_id) NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_logistics_channel_id_fkey FOREIGN KEY (logistics_channel_id) REFERENCES logistics_channels (logistics_channel_id) NOT VALID;
+ALTER TABLE order_items ADD CONSTRAINT order_items_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE order_items ADD CONSTRAINT order_items_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
+ALTER TABLE order_items ADD CONSTRAINT order_items_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES product_variants (variant_id) NOT VALID;
+ALTER TABLE order_items ADD CONSTRAINT order_items_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES platform_campaigns (campaign_id) NOT VALID;
+ALTER TABLE order_items ADD CONSTRAINT order_items_ad_click_id_fkey FOREIGN KEY (ad_click_id) REFERENCES ad_clicks (ad_click_id) NOT VALID;
+ALTER TABLE order_items ADD CONSTRAINT order_items_live_session_id_fkey FOREIGN KEY (live_session_id) REFERENCES live_sessions (live_session_id) NOT VALID;
+ALTER TABLE order_status_history ADD CONSTRAINT order_status_history_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE payments ADD CONSTRAINT payments_checkout_id_fkey FOREIGN KEY (checkout_id) REFERENCES checkouts (checkout_id) NOT VALID;
+ALTER TABLE payments ADD CONSTRAINT payments_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE payments ADD CONSTRAINT payments_payment_method_id_fkey FOREIGN KEY (payment_method_id) REFERENCES payment_methods (payment_method_id) NOT VALID;
+ALTER TABLE refunds ADD CONSTRAINT refunds_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE refunds ADD CONSTRAINT refunds_payment_id_fkey FOREIGN KEY (payment_id) REFERENCES payments (payment_id) NOT VALID;
+ALTER TABLE refunds ADD CONSTRAINT refunds_return_id_fkey FOREIGN KEY (return_id) REFERENCES returns (return_id) NOT VALID;
+ALTER TABLE product_daily_traffic ADD CONSTRAINT product_daily_traffic_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
+ALTER TABLE shipments ADD CONSTRAINT shipments_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE shipments ADD CONSTRAINT shipments_logistics_channel_id_fkey FOREIGN KEY (logistics_channel_id) REFERENCES logistics_channels (logistics_channel_id) NOT VALID;
+ALTER TABLE shipments ADD CONSTRAINT shipments_fulfilment_centre_id_fkey FOREIGN KEY (fulfilment_centre_id) REFERENCES fulfilment_centres (fulfilment_centre_id) NOT VALID;
+ALTER TABLE shipment_tracking_events ADD CONSTRAINT shipment_tracking_events_shipment_id_fkey FOREIGN KEY (shipment_id) REFERENCES shipments (shipment_id) NOT VALID;
+ALTER TABLE returns ADD CONSTRAINT returns_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE returns ADD CONSTRAINT returns_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE return_items ADD CONSTRAINT return_items_return_id_fkey FOREIGN KEY (return_id) REFERENCES returns (return_id) NOT VALID;
+ALTER TABLE return_items ADD CONSTRAINT return_items_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES order_items (order_item_id) NOT VALID;
+ALTER TABLE order_settlements ADD CONSTRAINT order_settlements_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE order_settlements ADD CONSTRAINT order_settlements_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE shop_wallet_transactions ADD CONSTRAINT shop_wallet_transactions_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE shop_wallet_transactions ADD CONSTRAINT shop_wallet_transactions_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE shop_wallet_transactions ADD CONSTRAINT shop_wallet_transactions_withdrawal_id_fkey FOREIGN KEY (withdrawal_id) REFERENCES shop_withdrawals (withdrawal_id) NOT VALID;
+ALTER TABLE shop_withdrawals ADD CONSTRAINT shop_withdrawals_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE product_reviews ADD CONSTRAINT product_reviews_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES order_items (order_item_id) NOT VALID;
 ALTER TABLE product_reviews ADD CONSTRAINT product_reviews_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;
-ALTER TABLE product_reviews ADD CONSTRAINT product_reviews_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES customers (customer_id) NOT VALID;
-ALTER TABLE product_reviews ADD CONSTRAINT product_reviews_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES order_items (order_item_id) ON DELETE SET NULL NOT VALID;
-ALTER TABLE support_tickets ADD CONSTRAINT support_tickets_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES customers (customer_id) NOT VALID;
-ALTER TABLE support_tickets ADD CONSTRAINT support_tickets_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) ON DELETE SET NULL NOT VALID;
+ALTER TABLE product_reviews ADD CONSTRAINT product_reviews_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE product_reviews ADD CONSTRAINT product_reviews_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE chat_conversations ADD CONSTRAINT chat_conversations_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE chat_conversations ADD CONSTRAINT chat_conversations_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE chat_conversations ADD CONSTRAINT chat_conversations_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE support_tickets ADD CONSTRAINT support_tickets_user_id_fkey FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+ALTER TABLE support_tickets ADD CONSTRAINT support_tickets_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE support_tickets ADD CONSTRAINT support_tickets_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE shop_penalty_points ADD CONSTRAINT shop_penalty_points_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops (shop_id) NOT VALID;
+ALTER TABLE shop_penalty_points ADD CONSTRAINT shop_penalty_points_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders (order_id) NOT VALID;
+ALTER TABLE shop_penalty_points ADD CONSTRAINT shop_penalty_points_product_id_fkey FOREIGN KEY (product_id) REFERENCES products (product_id) NOT VALID;

@@ -2,10 +2,7 @@ version: 2
 
 models:
   - name: dim_dates
-    description: "One row per calendar day, from 2022 to two months ahead."
-    meta:
-      domain: reference
-      owner: analytics-engineering
+    description: "One row per calendar day, from 1 January 2022 to 60 days after the day the table was built, with the sale days a marketplace plans its year around."
     columns:
       - name: date_day
         description: "The day. Primary key."
@@ -16,6 +13,8 @@ models:
         description: "Calendar year."
       - name: quarter
         description: "Quarter of the year, 1 to 4."
+      - name: quarter_name
+        description: "Year and quarter, for example 2026-Q4. The same format as the quarter of penalty points."
       - name: month
         description: "Month of the year, 1 to 12."
       - name: month_name
@@ -30,119 +29,207 @@ models:
         description: "Name of the weekday in English."
       - name: is_weekend
         description: "True for Saturday and Sunday."
+      - name: is_double_day
+        description: "True when the day of the month equals the number of the month (1.1, 2.2 and so on to 12.12), the days of the largest sales."
+      - name: is_payday_period
+        description: "True on the 15th and from the 25th to the end of the month, when salaries are paid in most of the markets."
 
-  - name: dim_customers
-    description: "One row per customer account, with the customer's country, region and city."
-    meta:
-      domain: customers
-      owner: analytics-engineering
+  - name: dim_markets
+    description: "One row per country site the marketplace runs, with its currency, time zone, tax rate and latest US dollar rate."
     columns:
-      - name: customer_id
-        description: "Primary key."
+      - name: market_code
+        description: "ISO 3166-1 alpha-2 code of the country. Primary key."
         data_tests:
           - unique
           - not_null
-      - name: email
-        description: "Login and contact email address, in lower case. Personal data."
+      - name: market_name
+        description: "Country name in English."
+      - name: currency_code
+        description: "ISO 4217 code of the currency every price and payment in this market is in."
         data_tests:
           - not_null
-      - name: full_name
-        description: "Name the customer gave at sign-up. Personal data."
-      - name: phone
-        description: "Contact phone number, if given. Personal data."
-      - name: segment
-        description: "consumer for private buyers, business for company accounts."
-        meta:
-          glossary_term: CustomerSegment
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["consumer", "business"]
-      - name: signup_channel
-        description: "How the customer first reached the shop."
-        meta:
-          glossary_term: SignupChannel
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["organic", "paid_search", "social", "referral", "email"]
-      - name: marketing_opt_in
-        description: "True if the customer agreed to receive marketing messages."
-      - name: is_active
-        description: "False once the account is closed."
-      - name: country_code
-        description: "Country the customer lives in."
-      - name: country_name
-        description: "Name of that country."
+      - name: timezone
+        description: "IANA time zone of the market, used for its business day. Dates in the gold, marts and serving tables are calendar days in this time zone unless a description says otherwise."
         data_tests:
           - not_null
-      - name: region
-        description: "Sales region of that country: AMER, EMEA or APAC."
-        meta:
-          glossary_term: SalesRegion
+      - name: vat_rate
+        description: "Value added tax included in prices in this market, as a fraction (0.1 = 10%)."
+      - name: launched_on
+        description: "Date the marketplace opened in this country."
+      - name: latest_usd_rate
+        description: "US dollars for one unit of the market's currency on the newest day in dim_exchange_rates."
+
+  - name: dim_exchange_rates
+    description: "One row per market currency and day: the US dollar rate used to add up amounts across markets. Covers every day from the first rate the finance system loaded to the day after the table was built (UTC), so that a market's local day is always covered. A day with no rate loaded yet takes the last rate before it. The key is date_day with currency_code."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [date_day, currency_code]
+    columns:
+      - name: date_day
+        description: "Day the rate applies to."
         data_tests:
-          - accepted_values:
-              arguments:
-                values: ["AMER", "EMEA", "APAC"]
-      - name: city
-        description: "City of the customer's default address."
-      - name: customer_since
-        description: "When the customer signed up."
-      - name: signup_month
-        description: "First day of the month the customer signed up in."
+          - not_null
+      - name: currency_code
+        description: "ISO 4217 code of the currency."
+        data_tests:
+          - not_null
+      - name: usd_rate
+        description: "US dollars for one unit of the currency on that day. Null only for days before the first rate loaded for the currency."
+      - name: is_carried_forward
+        description: "True when no rate was loaded for the day and usd_rate is the last rate before it."
 
   - name: dim_categories
-    description: "One row per product category, with the department it belongs to."
-    meta:
-      domain: catalogue
-      owner: analytics-engineering
+    description: "One row per level 3 category, the level products are listed in, with the two levels above it. The category tree is shared by all markets."
     columns:
       - name: category_id
-        description: "Primary key."
+        description: "Primary key: the level 3 category."
         data_tests:
           - unique
           - not_null
       - name: category_name
-        description: "Name of the category."
-        meta:
-          glossary_term: Category
+        description: "Name shown in the navigation."
+      - name: level2_category_id
+        description: "The category one level up."
+      - name: level2_category_name
+        description: "Name of that level 2 category."
+      - name: level1_category_id
+        description: "The top-level category. Commission rates are set at this level."
         data_tests:
           - not_null
-      - name: department_id
-        description: "Id of the department the category belongs to."
-      - name: department_name
-        description: "Name of that department."
-        meta:
-          glossary_term: Department
-        data_tests:
-          - not_null
+      - name: level1_category_name
+        description: "Name of the top-level category."
       - name: is_active
-        description: "False once the category is hidden from the shop."
+        description: "False once the category is closed to new listings."
+
+  - name: dim_users
+    description: "One row per account. Every account can buy, and an account that has opened a shop is also a seller. Holds personal data: email, full name and phone. member_since and signup_month are in the time zone of the account's market."
+    columns:
+      - name: user_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: market_code
+        description: "Country site the account was opened on. An account shops in one market."
+        data_tests:
+          - not_null
+      - name: currency_code
+        description: "Currency of that market."
+      - name: username
+        description: "Public name of the account. Unique."
+      - name: email
+        description: "Login email. Personal data."
+      - name: full_name
+        description: "Name of the account holder. Personal data."
+      - name: phone
+        description: "Mobile number in international format. Personal data."
+      - name: city
+        description: "City of the user's default delivery address, or of another saved address when none is marked as default. Null when the user has saved no address."
+      - name: signup_platform
+        description: "Where the account was created: android, ios or web."
+      - name: signup_source
+        description: "What brought the user: organic, referral, paid_ads or affiliate."
+      - name: user_status
+        description: "active, suspended by the platform, or deleted at the user's request."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["active", "suspended", "deleted"]
+      - name: is_seller
+        description: "True once the account owns a shop."
+      - name: coin_balance
+        description: "Loyalty coins the user holds now. One coin is worth one hundredth of a US dollar in the market's currency."
+      - name: signed_up_at
+        description: "When the account was created."
+      - name: member_since
+        description: "Calendar day the account was created."
+      - name: signup_month
+        description: "First day of the month the account was created in."
+
+  - name: dim_shops
+    description: "One row per shop: a seller on the marketplace. A shop belongs to one user and sells in one market. Status, ratings, followers and balances are the values now, not a history. joined_date and joined_month are in the market's time zone."
+    columns:
+      - name: shop_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: owner_user_id
+        description: "User who opened the shop."
+      - name: market_code
+        description: "Market the shop sells in."
+        data_tests:
+          - not_null
+      - name: currency_code
+        description: "Currency of that market. Every amount of the shop is in it."
+      - name: shop_name
+        description: "Name shown to buyers."
+      - name: shop_type
+        description: "standard, preferred (a badge earned by good service) or mall (an official brand store)."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["standard", "preferred", "mall"]
+      - name: shop_status
+        description: "pending_review until verified, then active. on_holiday when the seller pauses, suspended by the platform, closed for good."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["pending_review", "active", "on_holiday", "suspended", "closed"]
+      - name: is_cross_border
+        description: "True when the shop ships from another country into the market."
+      - name: ships_from_country
+        description: "ISO country code parcels are sent from."
+      - name: fulfilment_type
+        description: "seller when the shop packs and hands over its own parcels, platform when its stock sits in the marketplace's fulfilment centres."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["seller", "platform"]
+      - name: in_free_shipping_programme
+        description: "True when the shop has joined the free-shipping programme: its buyers get free-shipping vouchers and the shop pays a service fee on each order."
+      - name: in_cashback_programme
+        description: "True when the shop has joined the coins cashback programme, for a further service fee."
+      - name: rating_average
+        description: "Average of the published ratings of the shop's products, 1 to 5. Null until the first rating."
+      - name: rating_count
+        description: "Number of published ratings behind the average."
+      - name: follower_count
+        description: "Users following the shop now."
+      - name: wallet_balance
+        description: "Money in the seller's wallet now, in the market's currency: released order income not yet withdrawn."
+      - name: ad_credit_balance
+        description: "Prepaid advertising credit left, in the market's currency."
+      - name: products
+        description: "Listings of the shop in any status, drafts and banned listings included."
+      - name: active_products
+        description: "Listings on sale now (status active)."
+      - name: staff_count
+        description: "People who may work in the shop's seller centre now, the owner included."
+      - name: joined_at
+        description: "When the shop was opened."
+      - name: joined_date
+        description: "Calendar day the shop was opened."
+      - name: joined_month
+        description: "First day of the month the shop was opened in."
 
   - name: dim_products
-    description: "One row per product, with its category, department, brand, supplier, current list price and cost."
-    meta:
-      domain: catalogue
-      owner: analytics-engineering
+    description: "One row per product listing, with its shop's market, its category at all three levels, its brand and the price range of its variants. A product belongs to one shop and is sold as one or more variants. Listings in every status are here: keep product_status = active for what is on sale. Prices are in the currency of the shop's market."
     columns:
       - name: product_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: sku
-        description: "Stock keeping unit: the code the warehouse and suppliers use for the product."
-        meta:
-          glossary_term: SKU
-        data_tests:
-          - unique
-          - not_null
-      - name: product_name
-        description: "Product name shown to customers."
+      - name: shop_id
+        description: "Shop that lists the product."
         data_tests:
           - not_null
+      - name: market_code
+        description: "Market that shop sells in."
       - name: category_id
-        description: "The category the product is listed in."
+        description: "Level 3 category the product is listed in."
         data_tests:
           - relationships:
               arguments:
@@ -150,286 +237,460 @@ models:
                 field: category_id
       - name: category_name
         description: "Name of that category."
-      - name: department_name
-        description: "Department the category belongs to."
+      - name: level2_category_id
+        description: "The category one level up."
+      - name: level2_category_name
+        description: "Name of that level 2 category."
+      - name: level1_category_id
+        description: "The top-level category of the product."
+      - name: level1_category_name
+        description: "Name of the top-level category."
       - name: brand_id
-        description: "The product's brand."
+        description: "Brand of the product. Null for unbranded goods."
       - name: brand_name
-        description: "Name of the brand."
-        meta:
-          glossary_term: Brand
-      - name: supplier_id
-        description: "The supplier the shop buys the product from."
+        description: "Brand name as printed on the product. Null for unbranded goods."
+      - name: is_authorised_brand
+        description: "True when the brand owner has an official store in the mall. Listings of the brand by other shops are then checked for counterfeits. False for unbranded goods."
+      - name: product_title
+        description: "Listing title shown to buyers."
+      - name: condition
+        description: "new or used."
+      - name: product_status
+        description: "draft, pending_review until the platform has checked it, active when on sale, delisted by the seller, or banned by the platform."
         data_tests:
-          - relationships:
+          - accepted_values:
               arguments:
-                to: ref('dim_suppliers')
-                field: supplier_id
-      - name: supplier_name
-        description: "Name of that supplier."
-      - name: list_price
-        description: "Current price of one unit, in USD, before discounts and tax."
-        meta:
-          glossary_term: ListPrice
-      - name: unit_cost
-        description: "What the shop currently pays the supplier for one unit, in USD."
-        meta:
-          glossary_term: UnitCost
-      - name: list_margin
-        description: "List price minus unit cost, in USD."
-      - name: list_margin_rate
-        description: "List margin as a share of the list price."
-      - name: is_active
-        description: "False once the product is retired."
+                values: ["draft", "pending_review", "active", "delisted", "banned"]
+      - name: days_to_ship
+        description: "Days the seller has to hand an order of this product to the carrier. Later counts as a late shipment."
+      - name: is_pre_order
+        description: "True when the product is made or bought in after the order, with a longer days_to_ship."
+      - name: weight_grams
+        description: "Packed weight in grams, which sets the shipping fee."
+      - name: variant_count
+        description: "Variants of the product still offered. 0 when none is."
+      - name: min_price
+        description: "Lowest current selling price among the variants still offered. Null when none is."
+      - name: max_price
+        description: "Highest current selling price among the variants still offered. Null when none is."
       - name: listed_at
-        description: "When the product was added to the catalogue."
+        description: "When the listing first went on sale. Null until it passes review."
+      - name: created_at
+        description: "When the listing was created."
 
-  - name: dim_suppliers
-    description: "One row per supplier, with its country and the lead time it quotes."
-    meta:
-      domain: inventory-procurement
-      owner: analytics-engineering
+  - name: dim_variants
+    description: "One row per product variant: a version of a product a buyer chooses, such as a colour and size. Price and stock are kept per variant, and a product with no options has one variant. Prices are the current ones, in the currency of the shop's market."
     columns:
-      - name: supplier_id
+      - name: variant_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: supplier_name
-        description: "Legal name of the supplier."
+      - name: product_id
+        description: "Product the variant belongs to."
         data_tests:
           - not_null
-      - name: contact_email
-        description: "Email address of the supplier's order desk."
-      - name: country_code
-        description: "Country the supplier ships from."
-      - name: country_name
-        description: "Name of that country."
-      - name: region
-        description: "Sales region of that country."
-      - name: lead_time_days
-        description: "Days the supplier quotes between receiving a purchase order and delivering it."
-        meta:
-          glossary_term: SupplierLeadTime
-      - name: payment_terms_days
-        description: "Days the shop has to pay an invoice."
+      - name: shop_id
+        description: "Shop that lists the product."
+      - name: sku
+        description: "The seller's stock keeping unit code. Unique."
+      - name: variant_name
+        description: "The options that make the variant, for example Black / M. Default for a product with no options."
+      - name: original_price
+        description: "List price before any discount, shown struck through."
+      - name: price
+        description: "Price the variant sells at now. The platform does not know what the goods cost the seller."
+      - name: discount_rate
+        description: "Share of the list price taken off now: 1 minus price over original_price, as a fraction (0.25 = 25%). 0 when the variant sells at its list price."
       - name: is_active
-        description: "False once the shop stops buying from the supplier."
+        description: "False once the variant is no longer offered."
+      - name: created_at
+        description: "When the variant was created."
 
-  - name: dim_warehouses
-    description: "One row per fulfilment centre."
-    meta:
-      domain: fulfilment
-      owner: analytics-engineering
+  - name: dim_vouchers
+    description: "One row per voucher that buyers claim and then use at checkout. The platform pays for its own vouchers, and a shop pays for the vouchers it issues. The counts are running totals as of the last load."
     columns:
-      - name: warehouse_id
+      - name: voucher_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: warehouse_code
-        description: "Short code used on labels and in reports."
-        data_tests:
-          - unique
-          - not_null
-      - name: warehouse_name
-        description: "Full name of the fulfilment centre."
-      - name: city
-        description: "City where the warehouse is."
-      - name: country_code
-        description: "Country where the warehouse is."
-      - name: country_name
-        description: "Name of that country."
-      - name: region
-        description: "Sales region of that country."
-      - name: is_active
-        description: "False once the warehouse is closed."
-
-  - name: dim_carriers
-    description: "One row per delivery company, with the delivery time it promises."
-    meta:
-      domain: fulfilment
-      owner: analytics-engineering
-    columns:
-      - name: carrier_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: carrier_name
-        description: "Carrier name."
-        meta:
-          glossary_term: Carrier
-        data_tests:
-          - not_null
-      - name: service_level
-        description: "economy, standard or express."
+      - name: market_code
+        description: "Market the voucher is valid in."
+      - name: issuer_type
+        description: "platform or shop: who issued the voucher and pays for the discount."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["economy", "standard", "express"]
-      - name: promised_delivery_days
-        description: "Days the carrier promises between collection and delivery."
-      - name: is_active
-        description: "False once the shop stops using the carrier."
-
-  - name: dim_promotions
-    description: "One row per promotion code."
-    meta:
-      domain: marketing
-      owner: analytics-engineering
-    columns:
-      - name: promotion_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: promotion_code
-        description: "The code the customer types in at checkout."
-        meta:
-          glossary_term: Promotion
-        data_tests:
-          - unique
-          - not_null
-      - name: description
-        description: "What the promotion offers, in words."
-      - name: discount_type
-        description: "percent, fixed_amount or free_shipping."
+                values: ["platform", "shop"]
+      - name: shop_id
+        description: "Shop that issued the voucher, valid only on its orders. Null for a platform voucher."
+      - name: voucher_code
+        description: "Code of the voucher. Unique."
+      - name: voucher_type
+        description: "fixed_amount off, percentage off, or free_shipping."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["percent", "fixed_amount", "free_shipping"]
+                values: ["fixed_amount", "percentage", "free_shipping"]
       - name: discount_value
-        description: "The percentage for percent, the USD amount for fixed_amount, 0 for free_shipping."
-      - name: min_order_amount
-        description: "Smallest order subtotal, in USD, the promotion applies to."
-      - name: starts_on
-        description: "First day the code is accepted."
-      - name: ends_on
-        description: "Last day the code is accepted."
-      - name: duration_days
-        description: "Number of days the promotion runs, first and last day included."
+        description: "Amount off in the market's currency for fixed_amount and free_shipping, or the percentage for percentage."
+      - name: max_discount_amount
+        description: "Most a percentage voucher can take off, in the market's currency. Null for the other types."
+      - name: min_spend
+        description: "Smallest order value the voucher can be used on, in the market's currency."
+      - name: total_quantity
+        description: "How many times the voucher can be claimed in all."
+      - name: claimed_count
+        description: "Times claimed so far."
+      - name: used_count
+        description: "Times used on an order so far."
+      - name: use_rate
+        description: "used_count divided by claimed_count, as a fraction (0.25 = 25%). Null while nobody has claimed the voucher."
+      - name: starts_at
+        description: "First moment the voucher can be used."
+      - name: ends_at
+        description: "Last moment the voucher can be used."
+      - name: is_expired
+        description: "True when ends_at had passed at the moment the table was built."
+
+  - name: dim_platform_campaigns
+    description: "One row per sales event run by the marketplace in a market, such as 9.9, 11.11 and payday sales, with how many shops and variants are enrolled in it. start_date and end_date are in the market's time zone."
+    columns:
+      - name: campaign_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: market_code
+        description: "Market the campaign runs in."
+      - name: campaign_name
+        description: "Name shown to buyers, for example 11.11 Big Sale."
+      - name: campaign_type
+        description: "double_day (9.9, 11.11 and the like), payday, brand_day or flash_sale."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["double_day", "payday", "brand_day", "flash_sale"]
+      - name: starts_at
+        description: "When the campaign opens."
+      - name: ends_at
+        description: "When the campaign closes."
+      - name: start_date
+        description: "Calendar day the campaign opens."
+      - name: end_date
+        description: "Calendar day the campaign closes."
+      - name: enrolled_variants
+        description: "Variants shops have enrolled in the campaign and the platform has approved. 0 when none."
+      - name: enrolled_shops
+        description: "Different shops with at least one approved variant in the campaign. 0 when none."
+
+  - name: dim_ad_campaigns
+    description: "One row per advertising campaign a seller runs on the marketplace, paid per click from prepaid ad credit, with the shop's market and the number of ads in it. One ad is one product in one campaign."
+    columns:
+      - name: ad_campaign_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop that runs and pays for the campaign."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: ad_campaign_name
+        description: "Name the seller gave the campaign."
+      - name: campaign_type
+        description: "search (shown for keywords buyers search), discovery (shown on browsing pages and next to similar products) or shop (promotes the shop itself)."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["search", "discovery", "shop"]
+      - name: bidding_strategy
+        description: "manual when the seller sets each bid, auto when the platform bids within the budget."
+      - name: daily_budget
+        description: "Most the campaign may spend in a day, in the market's currency. Null for no limit."
+      - name: ad_campaign_status
+        description: "scheduled, ongoing, paused by the seller or for lack of credit, or ended."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["scheduled", "ongoing", "paused", "ended"]
+      - name: starts_at
+        description: "When the campaign starts."
+      - name: ends_at
+        description: "When the campaign ends. Null when it runs until stopped."
+      - name: ads
+        description: "Products promoted in the campaign, whatever the status of the ad. 0 when none."
+      - name: active_ads
+        description: "Of those, ads that are active (not paused or ended)."
+
+  - name: dim_affiliates
+    description: "One row per user in the affiliate programme: they share product links and earn commission on the orders that follow."
+    columns:
+      - name: affiliate_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: user_id
+        description: "The affiliate's account."
+      - name: market_code
+        description: "Market the affiliate promotes in."
+      - name: tier
+        description: "standard, premium or key_opinion_leader. Higher tiers earn a higher commission."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["standard", "premium", "key_opinion_leader"]
+      - name: main_channel
+        description: "Where the affiliate mostly shares links: tiktok, facebook, instagram, youtube, blog or messaging."
+      - name: follower_count
+        description: "Audience size the affiliate declared."
+      - name: affiliate_status
+        description: "active or suspended."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["active", "suspended"]
+      - name: joined_at
+        description: "When the user joined the programme."
+
+  - name: dim_logistics_channels
+    description: "One row per delivery service a buyer can choose in a market: a carrier at a service level."
+    columns:
+      - name: logistics_channel_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: market_code
+        description: "Market the service delivers in."
+      - name: carrier_name
+        description: "Name of the carrier."
+      - name: service_level
+        description: "economy, standard, express, same_day, or cross_border for parcels shipped from another country."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["economy", "standard", "express", "same_day", "cross_border"]
+      - name: channel_name
+        description: "Carrier name and service level joined by a space, for labels."
+      - name: supports_cod
+        description: "True when the carrier collects cash on delivery."
+      - name: is_platform_owned
+        description: "True for the marketplace's own delivery arm."
+      - name: min_days
+        description: "Fastest delivery the service promises, in days after pickup."
+      - name: max_days
+        description: "Slowest delivery the service promises, in days after pickup. A parcel that takes longer is not on time."
       - name: is_active
-        description: "False if marketing switched the promotion off early."
+        description: "False once the service is no longer offered."
+
+  - name: dim_payment_methods
+    description: "One row per way a buyer can pay in a market."
+    columns:
+      - name: payment_method_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: market_code
+        description: "Market the method is offered in."
+      - name: method_type
+        description: "cod (cash on delivery), e_wallet, card, bank_transfer or pay_later."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["cod", "e_wallet", "card", "bank_transfer", "pay_later"]
+      - name: payment_method_name
+        description: "Name shown at checkout."
+      - name: fee_rate
+        description: "Transaction fee the seller is charged for orders paid this way, as a fraction of what the buyer paid (0.02 = 2%)."
+      - name: is_cod
+        description: "True for cash on delivery."
+      - name: is_active
+        description: "False once the method is withdrawn."
+
+  - name: dim_fulfilment_centres
+    description: "One row per fulfilment centre: the marketplace's own warehouses, which store and ship stock for shops that use fulfilment by the platform."
+    columns:
+      - name: fulfilment_centre_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: market_code
+        description: "Market the centre serves."
+      - name: fulfilment_centre_code
+        description: "Short code used on labels, for example FC-VN-HCM."
+      - name: fulfilment_centre_name
+        description: "Full name of the centre."
+      - name: city
+        description: "City where the centre is."
+      - name: is_active
+        description: "False once the centre is closed."
 
   - name: fct_orders
-    description: "One row per order, with its amounts, its payment and refund totals and the time it reached each status. Orders deleted at the source are removed. Updated incrementally: each run recomputes only the orders that changed."
-    meta:
-      domain: sales
-      owner: analytics-engineering
+    description: "One row per order: what one buyer bought from one shop in one checkout. Each order is one parcel and is settled with the shop on its own. Every order is here, unpaid and cancelled ones included: for sales keep is_confirmed, and leave out is_cancelled unless cancelled orders should count. Amounts are in the market's currency unless the name ends in _usd. The fee and escrow columns are empty until the order completes and is settled. order_date is in the market's time zone."
+    # Relationships warn instead of failing: orders arrive within minutes by CDC and the
+    # dimensions by the hourly batch, so a brand-new user or shop can be missing for a while.
     columns:
       - name: order_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: customer_id
-        description: "The customer who placed the order."
+      - name: order_sn
+        description: "Order number shown to the buyer and the seller. Unique."
+      - name: checkout_id
+        description: "Checkout the order came from."
+      - name: user_id
+        description: "The buyer."
         data_tests:
           - not_null
-          # The dimension is loaded by the hourly batch and this table within minutes by
-          # CDC, so a brand-new row can arrive here first. The check warns instead of
-          # failing.
           - relationships:
               arguments:
-                to: ref('dim_customers')
-                field: customer_id
+                to: ref('dim_users')
+                field: user_id
               config:
                 severity: warn
-      - name: promotion_id
-        description: "The promotion code applied, if any."
+      - name: shop_id
+        description: "The shop that sold it."
         data_tests:
-          # The dimension is loaded by the hourly batch and this table within minutes by
-          # CDC, so a brand-new row can arrive here first. The check warns instead of
-          # failing.
+          - not_null
           - relationships:
               arguments:
-                to: ref('dim_promotions')
-                field: promotion_id
+                to: ref('dim_shops')
+                field: shop_id
               config:
                 severity: warn
-      - name: ship_to_country_code
-        description: "Country the order ships to. Decides the tax rate."
-      - name: channel
-        description: "Where the order was placed."
-        meta:
-          glossary_term: SalesChannel
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: currency_code
+        description: "Currency of the amounts."
+      - name: logistics_channel_id
+        description: "Delivery service the buyer chose."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_logistics_channels')
+                field: logistics_channel_id
+              config:
+                severity: warn
+      - name: payment_method_id
+        description: "How the buyer chose to pay at checkout."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_payment_methods')
+                field: payment_method_id
+              config:
+                severity: warn
+      - name: payment_method_type
+        description: "Kind of that payment method: cod (cash on delivery), e_wallet, card, bank_transfer or pay_later."
+      - name: platform
+        description: "Where the buyer checked out: android, ios or web."
+      - name: order_source
+        description: "What led to the order: organic browsing, search, ads, affiliate, live or campaign."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["web", "mobile_app", "marketplace"]
+                values: ["organic", "search", "ads", "affiliate", "live", "campaign"]
+      - name: order_status
+        description: "unpaid until payment arrives, to_ship while the seller packs, shipped, delivered, completed once the buyer confirms or the confirmation period passes, or cancelled."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["unpaid", "to_ship", "shipped", "delivered", "completed", "cancelled"]
+      - name: is_confirmed
+        description: "False while the order is unpaid, and for an order cancelled because the buyer never paid (cancel_reason payment_timeout): such an order was never a sale. True for every other order, including those cancelled later."
+        data_tests:
+          - not_null
+      - name: is_cancelled
+        description: "True when the order status is cancelled, whoever cancelled it and for whatever reason."
+      - name: is_completed
+        description: "True once the buyer confirmed receipt or the confirmation period passed and the money was released to the seller."
+      - name: cancel_reason
+        description: "Why the order was cancelled, for example payment_timeout, changed_mind, out_of_stock or delivery_failed. Null unless cancelled."
+      - name: cancelled_by
+        description: "buyer, seller or system. Null unless cancelled."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["buyer", "seller", "system"]
+      - name: is_cod
+        description: "True when the buyer pays the courier in cash on delivery."
+      - name: is_first_order
+        description: "True for the buyer's first confirmed order: the lowest order id among their orders that were paid for or are to be paid on delivery. Stays true if that order is cancelled later."
       - name: order_date
-        description: "Calendar day the order was placed, in UTC."
+        description: "Calendar day the buyer placed the order."
         data_tests:
           - not_null
       - name: ordered_at
-        description: "When the customer placed the order."
-      - name: order_status
-        description: "pending (placed, not paid), paid, shipped, delivered or cancelled."
-        meta:
-          glossary_term: OrderStatus
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["pending", "paid", "shipped", "delivered", "cancelled"]
-      - name: is_completed
-        description: "True once the order is paid, shipped or delivered. Revenue figures count only these orders."
-        meta:
-          glossary_term: CompletedOrder
-      - name: is_cancelled
-        description: "True if the order was cancelled."
-      - name: is_first_order
-        description: "True for the first order the customer ever placed."
-      - name: currency
-        description: "Currency of every amount on the order. Always USD."
+        description: "When the buyer placed the order."
       - name: item_count
-        description: "Number of lines on the order."
+        description: "Lines on the order."
       - name: total_quantity
         description: "Units ordered, summed over the lines."
-      - name: subtotal_amount
-        description: "Goods at their price before discounts: quantity x unit price over the lines."
-        meta:
-          glossary_term: GrossRevenue
-      - name: discount_amount
-        description: "Amount taken off the goods by the promotion."
-      - name: net_revenue
-        description: "Goods after discounts: subtotal minus discount. Excludes shipping and tax."
-        meta:
-          glossary_term: NetRevenue
-        data_tests:
-          - not_null
-      - name: shipping_amount
-        description: "Shipping fee charged to the customer."
-      - name: tax_amount
-        description: "Tax on the discounted goods."
+      - name: items_amount
+        description: "Value of the goods: unit price times quantity over the order's lines, after the seller's own price discounts and before vouchers, coins and shipping. This is the sales figure (GMV) the marts add up."
+      - name: shop_voucher_amount
+        description: "Taken off by a voucher the shop issued. Borne by the seller."
+      - name: platform_voucher_amount
+        description: "Taken off by a platform voucher. Borne by the platform: the seller is still paid for it."
+      - name: coins_redeemed_amount
+        description: "Paid with loyalty coins, in the order's currency. Borne by the platform."
+      - name: shipping_fee
+        description: "Delivery charge for the parcel before any shipping discount."
+      - name: shipping_discount_amount
+        description: "Taken off the delivery charge by a free-shipping voucher."
       - name: total_amount
-        description: "What the customer pays: subtotal - discount + shipping + tax."
-      - name: paid_amount
-        description: "Sum of the order's payments that were not declined."
+        description: "What the buyer pays: items_amount less shop_voucher_amount, platform_voucher_amount and coins_redeemed_amount, plus shipping_fee less shipping_discount_amount."
       - name: refunded_amount
-        description: "Sum of completed refunds against the order."
-        meta:
-          glossary_term: RefundedAmount
-      - name: failed_payment_attempts
-        description: "Number of declined payment attempts."
-      - name: payment_method
-        description: "Method of the latest successful payment."
+        description: "Sum of the completed refunds against the order, for a cancellation or a return. 0 when there is none."
+      - name: commission_fee
+        description: "The marketplace's commission on the order, from its settlement. Null until the order is settled."
+      - name: service_fee
+        description: "Fee for the free-shipping and cashback programmes the shop has joined, from the settlement. Null until the order is settled."
+      - name: transaction_fee
+        description: "Payment handling fee at the rate of the payment method, from the settlement. Null until the order is settled."
+      - name: platform_fee_amount
+        description: "What the platform earns on the order: commission_fee plus service_fee plus transaction_fee. Null until the order is settled."
+      - name: escrow_amount
+        description: "What reached the seller's wallet for the order, after fees, refunds and shipping. Null until the order is settled."
+      - name: usd_rate
+        description: "US dollars for one unit of the order's currency on order_date. Null when dim_exchange_rates has no rate for that day."
+      - name: items_amount_usd
+        description: "items_amount in US dollars, at the exchange rate of order_date."
+      - name: total_amount_usd
+        description: "total_amount in US dollars, at the exchange rate of order_date."
+      - name: platform_fee_amount_usd
+        description: "platform_fee_amount in US dollars, at the exchange rate of order_date, not of the day the order was settled."
+      - name: ship_by_at
+        description: "Deadline for handing the parcel to the carrier, set when the order is paid from the longest days_to_ship of its products."
       - name: paid_at
-        description: "When the order was first paid."
+        description: "When payment arrived. For cash on delivery, when the courier collected it."
       - name: shipped_at
-        description: "When the order first shipped."
+        description: "When the carrier picked the parcel up."
       - name: delivered_at
-        description: "When the order was delivered."
+        description: "When the parcel was delivered."
+      - name: completed_at
+        description: "When the order completed and its money was released to the seller."
       - name: cancelled_at
         description: "When the order was cancelled."
-      - name: _refreshed_at
-        description: "When this row was last recomputed."
+      - name: is_late_shipment
+        description: "True when the carrier picked the parcel up after ship_by_at. Null until the parcel is picked up, so an overdue order that has not shipped yet is not flagged."
+      - name: hours_to_ship
+        description: "Hours from payment to pickup by the carrier, to one decimal. For cash on delivery the clock starts when the order is placed. Null until the parcel is picked up."
+      - name: hours_to_deliver
+        description: "Hours from pickup by the carrier to delivery, to one decimal. Null until delivered."
 
   - name: fct_order_items
-    description: "One row per order line, with the order's date, status and customer, the line's cost and margin, and the units returned. Updated incrementally."
-    meta:
-      domain: sales
-      owner: analytics-engineering
+    description: "One row per order line: one variant, its quantity and the price it sold at, with the date, status and buyer of its order. Lines of every order are here, unpaid and cancelled orders included: for sales keep is_confirmed and leave out is_cancelled. Amounts are in the market's currency unless the name ends in _usd. order_date is in the market's time zone."
+    # Relationships warn instead of failing: order lines arrive within minutes by CDC and the
+    # dimensions by the hourly batch, so a brand-new product or variant can be missing for a while.
     columns:
       - name: order_item_id
         description: "Primary key."
@@ -437,173 +698,259 @@ models:
           - unique
           - not_null
       - name: order_id
-        description: "The order the line belongs to."
+        description: "Order the line belongs to."
         data_tests:
           - not_null
-          - relationships:
-              arguments:
-                to: ref('fct_orders')
-                field: order_id
-      - name: customer_id
-        description: "The customer who placed the order."
+      - name: user_id
+        description: "The buyer."
+      - name: shop_id
+        description: "The shop that sold it."
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: currency_code
+        description: "Currency of the amounts."
       - name: product_id
-        description: "The product ordered."
+        description: "Product sold."
         data_tests:
           - not_null
-          # The dimension is loaded by the hourly batch and this table within minutes by
-          # CDC, so a brand-new row can arrive here first. The check warns instead of
-          # failing.
           - relationships:
               arguments:
                 to: ref('dim_products')
                 field: product_id
               config:
                 severity: warn
+      - name: variant_id
+        description: "Variant sold."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_variants')
+                field: variant_id
+              config:
+                severity: warn
+      - name: category_id
+        description: "Level 3 category the product is listed in now. Null while the product is missing from dim_products."
+      - name: level1_category_id
+        description: "Top-level category of the product. Null while the product is missing from dim_products."
       - name: order_date
-        description: "Calendar day the order was placed, in UTC."
+        description: "Calendar day the buyer placed the order."
+        data_tests:
+          - not_null
+      - name: ordered_at
+        description: "When the buyer placed the order."
       - name: order_status
-        description: "Status of the order."
+        description: "Status of the order now: unpaid, to_ship, shipped, delivered, completed or cancelled."
+      - name: is_confirmed
+        description: "False while the order is unpaid, and for an order cancelled because the buyer never paid. True for every other order, including those cancelled later."
+      - name: is_cancelled
+        description: "True when the order is cancelled."
       - name: is_completed
-        description: "True once the order is paid, shipped or delivered."
-      - name: channel
-        description: "Where the order was placed."
+        description: "True once the order completed and its money was released to the seller."
+      - name: order_source
+        description: "What led to the order: organic browsing, search, ads, affiliate, live or campaign."
       - name: quantity
-        description: "Units ordered."
-        meta:
-          glossary_term: UnitsSold
+        description: "Units sold."
+      - name: original_price
+        description: "List price of one unit when the order was placed."
       - name: unit_price
-        description: "Price of one unit at the time of the order, in USD, before discounts."
-      - name: gross_amount
-        description: "Quantity x unit price."
-      - name: discount_amount
-        description: "The line's share of the order's promotion discount."
-      - name: net_amount
-        description: "Gross amount minus discount."
-        meta:
-          glossary_term: NetRevenue
-      - name: unit_cost
-        description: "What the shop paid the supplier for one unit, as of the last time the line was recomputed."
-      - name: cost_amount
-        description: "Quantity x unit cost."
-        meta:
-          glossary_term: CostOfGoodsSold
-      - name: margin_amount
-        description: "Net amount minus cost amount."
-        meta:
-          glossary_term: GrossMargin
+        description: "Price one unit actually sold at, after the seller's own price discount."
+      - name: line_amount
+        description: "Value of the line: unit_price times quantity. The lines of an order add up to its items_amount."
+      - name: seller_discount_amount
+        description: "What the seller's own price discount took off the line: original_price minus unit_price, times quantity. 0 for a line sold at list price."
+      - name: price_source
+        description: "Where unit_price came from: regular, shop_promotion or campaign."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["regular", "shop_promotion", "campaign"]
+      - name: campaign_id
+        description: "Platform campaign the line was bought in. Null otherwise."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_platform_campaigns')
+                field: campaign_id
+              config:
+                severity: warn
+      - name: ad_click_id
+        description: "Ad click the line is credited to: the buyer's last click on an ad for the product in the 7 days before. Null otherwise."
+      - name: is_ad_attributed
+        description: "True when the line is credited to an ad click."
+      - name: live_session_id
+        description: "Live session the line was bought from. Null otherwise."
       - name: returned_quantity
-        description: "Units sent back in returns the shop accepted."
-      - name: _refreshed_at
-        description: "When this row was last recomputed."
+        description: "Units of the line covered by return requests that ended in a refund, whether the goods were sent back or the buyer kept them. 0 when there is none."
+      - name: usd_rate
+        description: "US dollars for one unit of the order's currency on order_date. Use it to convert any amount on the line."
+      - name: line_amount_usd
+        description: "line_amount in US dollars, at the exchange rate of order_date."
+
+  - name: fct_checkouts
+    description: "One row per checkout: what a buyer pays for in one go. A checkout with items from several shops becomes one order per shop. Checkouts that were never paid are included. Amounts are in the market's currency unless the name ends in _usd. checkout_date is in the market's time zone."
+    # Relationships warn instead of failing: checkouts arrive within minutes by CDC and the
+    # dimensions by the hourly batch, so a brand-new user can be missing for a while.
+    columns:
+      - name: checkout_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: user_id
+        description: "The buyer."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_users')
+                field: user_id
+              config:
+                severity: warn
+      - name: cart_id
+        description: "Cart that was checked out. Null for a buy-now purchase."
+      - name: market_code
+        description: "Market the purchase was made in."
+      - name: currency_code
+        description: "Currency of the amounts."
+      - name: platform
+        description: "Where the buyer checked out: android, ios or web."
+      - name: payment_method_id
+        description: "How the buyer chose to pay."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_payment_methods')
+                field: payment_method_id
+              config:
+                severity: warn
+      - name: payment_method_type
+        description: "Kind of that payment method: cod (cash on delivery), e_wallet, card, bank_transfer or pay_later."
+      - name: order_count
+        description: "Number of orders the checkout was split into, one per shop."
+      - name: total_amount
+        description: "What the buyer owes for all its orders together. Equals the sum of their total_amount."
+      - name: total_amount_usd
+        description: "total_amount in US dollars, at the exchange rate of checkout_date."
+      - name: checkout_date
+        description: "Calendar day the buyer placed the checkout."
+        data_tests:
+          - not_null
+      - name: checked_out_at
+        description: "When the buyer placed the checkout."
+      - name: payment_attempts
+        description: "Payment attempts made for the checkout, in any status. With cash on delivery each order is paid on its own, so there can be one per order. 0 when none yet."
+      - name: failed_payment_attempts
+        description: "Of those, attempts that failed. Expired attempts are not counted."
+      - name: is_paid
+        description: "True once at least one payment for the checkout has succeeded. With cash on delivery that is as soon as the first of its orders is paid to the courier."
+      - name: first_paid_at
+        description: "When the first successful payment was made. Null until then."
 
   - name: fct_payments
-    description: "One row per payment attempt, successful or declined, with what was refunded against it. Updated incrementally."
-    meta:
-      domain: finance
-      owner: analytics-engineering
+    description: "One row per payment attempt. A prepaid checkout is paid once for all its orders, possibly after failed attempts. With cash on delivery each order is paid on its own, to the courier. payment_date is the day of the attempt, in the market's time zone."
+    # Relationships warn instead of failing: payments arrive within minutes by CDC and the
+    # dimensions by the hourly batch.
     columns:
       - name: payment_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: order_id
-        description: "The order being paid."
+      - name: checkout_id
+        description: "Checkout the payment is for."
         data_tests:
           - not_null
+      - name: order_id
+        description: "Order the payment is for, when it is cash on delivery. Null for a prepaid payment, which covers the whole checkout."
+      - name: user_id
+        description: "The buyer, from the checkout."
+      - name: market_code
+        description: "Market the purchase was made in."
+      - name: currency_code
+        description: "Currency of the amount."
+      - name: payment_method_id
+        description: "How the buyer paid."
+        data_tests:
           - relationships:
               arguments:
-                to: ref('fct_orders')
-                field: order_id
-      - name: payment_method
-        description: "How the customer paid."
-        meta:
-          glossary_term: PaymentMethod
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["card", "bank_transfer", "wallet", "cash_on_delivery"]
+                to: ref('dim_payment_methods')
+                field: payment_method_id
+              config:
+                severity: warn
+      - name: payment_method_type
+        description: "Kind of that payment method: cod (cash on delivery), e_wallet, card, bank_transfer or pay_later."
       - name: payment_status
-        description: "failed (declined), authorized, captured, partially_refunded or refunded."
+        description: "pending, succeeded, failed, or expired when the buyer never paid."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["authorized", "captured", "partially_refunded", "refunded", "failed"]
+                values: ["pending", "succeeded", "failed", "expired"]
       - name: is_successful
-        description: "True unless the attempt was declined."
+        description: "True when the attempt succeeded."
+      - name: failure_reason
+        description: "Why the attempt failed, for example insufficient_funds or bank_declined. Null unless failed."
       - name: amount
-        description: "Amount of the attempt, in USD."
-      - name: refunded_amount
-        description: "Sum of completed refunds against the payment."
-        meta:
-          glossary_term: RefundedAmount
-      - name: net_amount
-        description: "Money kept: the amount if successful, minus refunds."
+        description: "Amount of the attempt, in the market's currency."
+      - name: amount_usd
+        description: "amount in US dollars, at the exchange rate of payment_date."
+      - name: payment_date
+        description: "Calendar day the attempt was made."
+        data_tests:
+          - not_null
       - name: attempted_at
         description: "When the attempt was made."
-      - name: payment_date
-        description: "Calendar day of the attempt, in UTC."
-      - name: paid_at
-        description: "When the money was captured. Null for a declined attempt."
-      - name: _refreshed_at
-        description: "When this row was last recomputed."
 
   - name: fct_refunds
-    description: "One row per refund."
-    meta:
-      domain: finance
-      owner: analytics-engineering
+    description: "One row per refund to a buyer: for a paid order that was cancelled, or for a return that was accepted. Refunds still pending are included. refund_date is the day the refund was started, in the market's time zone."
     columns:
       - name: refund_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: payment_id
-        description: "The payment the refund reverses."
+      - name: order_id
+        description: "Order the refund is for."
         data_tests:
           - not_null
-          - relationships:
-              arguments:
-                to: ref('fct_payments')
-                field: payment_id
-      - name: order_id
-        description: "The order the refund relates to."
-        data_tests:
-          - relationships:
-              arguments:
-                to: ref('fct_orders')
-                field: order_id
+      - name: payment_id
+        description: "Payment the money is returned against."
       - name: return_id
-        description: "The return that caused the refund, if any."
+        description: "Return request behind the refund. Null for a cancellation."
+      - name: user_id
+        description: "The buyer of the order."
+      - name: shop_id
+        description: "The shop that sold the order."
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: currency_code
+        description: "Currency of the amount."
       - name: refund_reason
-        description: "cancellation, return, damaged or goodwill."
+        description: "cancellation or return."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["cancellation", "return", "damaged", "goodwill"]
+                values: ["cancellation", "return"]
       - name: refund_status
-        description: "pending, completed or failed."
+        description: "pending or completed."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["pending", "completed", "failed"]
+                values: ["pending", "completed"]
       - name: amount
-        description: "Amount paid back, in USD."
-        meta:
-          glossary_term: RefundedAmount
-      - name: requested_at
-        description: "When the refund was requested."
-      - name: refunded_at
-        description: "When the money left the shop. Null while pending."
+        description: "Amount refunded, in the market's currency."
+      - name: amount_usd
+        description: "amount in US dollars, at the exchange rate of the day the order was placed, not of refund_date."
       - name: refund_date
-        description: "Calendar day the money left the shop, in UTC."
+        description: "Calendar day the refund was started."
+        data_tests:
+          - not_null
+      - name: refund_started_at
+        description: "When the refund was started. A pending refund has not reached the buyer yet."
 
   - name: fct_shipments
-    description: "One row per parcel, with how long it took to ship and to arrive, and whether it kept the promised date. Updated incrementally."
-    meta:
-      domain: fulfilment
-      owner: analytics-engineering
+    description: "One row per parcel. Each order is one parcel, created when the seller arranges shipment. ship_date is the day the seller arranged shipment, in the market's time zone."
+    # Relationships warn instead of failing: parcels arrive within minutes by CDC and the
+    # dimensions by the hourly batch.
     columns:
       - name: shipment_id
         description: "Primary key."
@@ -611,513 +958,1667 @@ models:
           - unique
           - not_null
       - name: order_id
-        description: "The order the parcel belongs to."
+        description: "Order in the parcel."
         data_tests:
           - not_null
-          - relationships:
-              arguments:
-                to: ref('fct_orders')
-                field: order_id
-      - name: warehouse_id
-        description: "The warehouse that sends the parcel."
+      - name: user_id
+        description: "The buyer of the order."
+      - name: shop_id
+        description: "The shop that sold the order."
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: logistics_channel_id
+        description: "Delivery service carrying the parcel."
         data_tests:
           - relationships:
               arguments:
-                to: ref('dim_warehouses')
-                field: warehouse_id
-      - name: carrier_id
-        description: "The carrier that delivers the parcel."
-        data_tests:
-          - relationships:
-              arguments:
-                to: ref('dim_carriers')
-                field: carrier_id
+                to: ref('dim_logistics_channels')
+                field: logistics_channel_id
+              config:
+                severity: warn
+      - name: carrier_name
+        description: "Name of the carrier."
+      - name: service_level
+        description: "economy, standard, express, same_day, or cross_border for parcels shipped from another country."
+      - name: tracking_number
+        description: "The carrier's tracking number. Unique."
       - name: shipment_status
-        description: "preparing, in_transit, delivered or lost."
+        description: "pending_pickup, in_transit, out_for_delivery, delivered, delivery_failed, returning, returned_to_sender or lost."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["preparing", "in_transit", "delivered", "lost"]
-      - name: shipping_cost
-        description: "What the carrier charges the shop for the parcel, in USD."
-      - name: requested_at
-        description: "When the warehouse received the packing request, which is when the order was paid."
-      - name: shipment_date
-        description: "Calendar day of the packing request, in UTC."
-      - name: shipped_at
-        description: "When the carrier collected the parcel."
-      - name: promised_delivery_date
-        description: "The delivery date promised to the customer."
-        meta:
-          glossary_term: PromisedDeliveryDate
-      - name: delivered_at
-        description: "When the parcel reached the customer."
-      - name: days_to_ship
-        description: "Days from the packing request to collection by the carrier."
-        meta:
-          glossary_term: DaysToShip
-      - name: days_in_transit
-        description: "Days from collection to delivery."
-        meta:
-          glossary_term: DaysInTransit
+                values: ["pending_pickup", "in_transit", "out_for_delivery", "delivered", "delivery_failed", "returning", "returned_to_sender", "lost"]
       - name: is_delivered
-        description: "True once the parcel has arrived."
+        description: "True when the status is delivered."
+      - name: is_delivery_failed
+        description: "True when the status is delivery_failed, returning or returned_to_sender: the parcel did not reach the buyer. A lost parcel is not counted here."
+      - name: handover_method
+        description: "How the parcel reaches the carrier: pickup at the seller, drop_off by the seller, or fulfilment_centre when the platform ships it."
+      - name: fulfilment_centre_id
+        description: "Fulfilment centre the parcel left from. Null when the seller shipped it."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_fulfilment_centres')
+                field: fulfilment_centre_id
+              config:
+                severity: warn
+      - name: is_cod
+        description: "True when the buyer pays the courier in cash on delivery."
+      - name: cod_amount
+        description: "Cash the courier has to collect, in the market's currency. Null unless cash on delivery."
+      - name: weight_grams
+        description: "Weight the carrier measured, in grams."
+      - name: shipping_cost
+        description: "What the carrier charges for the parcel, in the market's currency."
+      - name: shipping_cost_usd
+        description: "shipping_cost in US dollars, at the exchange rate of the day the order was placed."
+      - name: delivery_attempts
+        description: "Times the courier tried to deliver."
+      - name: failed_delivery_scans
+        description: "Scans of the parcel that record a failed delivery attempt. 0 when there is none."
+      - name: scans
+        description: "Tracking scans the carrier has reported for the parcel. 0 when none yet."
+      - name: ship_date
+        description: "Calendar day the seller arranged shipment."
+        data_tests:
+          - not_null
+      - name: arranged_at
+        description: "When the seller arranged shipment."
+      - name: picked_up_at
+        description: "When the carrier took the parcel."
+      - name: delivered_at
+        description: "When it was delivered."
+      - name: is_late_shipment
+        description: "True when the carrier picked the parcel up after the order's ship-by deadline. Null until the parcel is picked up."
+      - name: days_in_transit
+        description: "Days from pickup to delivery, to two decimals. Null until delivered."
       - name: is_on_time
-        description: "True if the parcel arrived on or before the promised date. Null until it arrives."
-        meta:
-          glossary_term: OnTimeDeliveryRate
-      - name: is_late
-        description: "True if the parcel arrived after the promised date, or has not arrived and the date has passed."
-      - name: _refreshed_at
-        description: "When this row was last recomputed."
+        description: "True when the parcel was delivered within the slowest delivery its service promises (max_days after pickup). Null until delivered."
 
   - name: fct_returns
-    description: "One row per order line sent back in a return."
-    meta:
-      domain: fulfilment
-      owner: analytics-engineering
+    description: "One row per return or refund request a buyer raised after delivery, before the order completes. Requests in every status are here. request_date is in the market's time zone."
+    # Relationships warn instead of failing: return requests arrive within minutes by CDC and
+    # users by the hourly batch.
     columns:
-      - name: return_item_id
+      - name: return_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: return_id
-        description: "The return the line belongs to."
+      - name: order_id
+        description: "Order the request is about."
         data_tests:
           - not_null
-      - name: order_id
-        description: "The order the goods came from."
+      - name: user_id
+        description: "Buyer who raised it."
         data_tests:
           - relationships:
               arguments:
-                to: ref('fct_orders')
-                field: order_id
-      - name: order_item_id
-        description: "The order line being sent back."
-        data_tests:
-          - relationships:
-              arguments:
-                to: ref('fct_order_items')
-                field: order_item_id
-      - name: product_id
-        description: "The product sent back."
-      - name: customer_id
-        description: "The customer who returned it."
-      - name: return_status
-        description: "requested, approved, received, refunded or rejected."
+                to: ref('dim_users')
+                field: user_id
+              config:
+                severity: warn
+      - name: shop_id
+        description: "The shop that sold the order."
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: currency_code
+        description: "Currency of the amounts."
+      - name: return_type
+        description: "refund_only when the buyer keeps or never got the goods, return_and_refund when the goods go back."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["requested", "approved", "received", "refunded", "rejected"]
+                values: ["refund_only", "return_and_refund"]
       - name: return_reason
-        description: "The customer's reason for the return."
-        meta:
-          glossary_term: ReturnReason
+        description: "not_received, wrong_item, damaged, not_as_described, missing_parts, counterfeit or changed_mind."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["damaged", "wrong_item", "not_as_described", "changed_mind", "arrived_late"]
-      - name: condition
-        description: "State of the goods on arrival: new, opened or damaged."
+                values: ["not_received", "wrong_item", "damaged", "not_as_described", "missing_parts", "counterfeit", "changed_mind"]
+      - name: return_status
+        description: "requested, accepted by the seller, disputed by the seller and passed to the platform, refunded, rejected or cancelled by the buyer."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["new", "opened", "damaged"]
-      - name: quantity
-        description: "Units sent back."
-      - name: returned_amount
-        description: "Value of the units sent back, at the line's price after discount."
-      - name: requested_at
-        description: "When the customer asked to return the goods."
+                values: ["requested", "accepted", "disputed", "refunded", "rejected", "cancelled"]
+      - name: is_disputed
+        description: "True when the seller contested the request and the platform had to decide."
+      - name: is_refunded
+        description: "True when the request ended in a refund."
+      - name: lines
+        description: "Order lines the request covers."
+      - name: units
+        description: "Units the request covers, summed over its lines."
+      - name: refund_amount
+        description: "What the buyer gets back, in the market's currency. Zero until refunded."
+      - name: refund_amount_usd
+        description: "refund_amount in US dollars, at the exchange rate of the day the order was placed."
       - name: request_date
-        description: "Calendar day of the request, in UTC."
-      - name: received_at
-        description: "When the goods arrived back at the warehouse."
-      - name: days_to_receive
-        description: "Days from the request to the goods arriving back."
+        description: "Calendar day the buyer raised the request."
+        data_tests:
+          - not_null
+      - name: requested_at
+        description: "When the buyer raised the request."
+      - name: resolved_at
+        description: "When it was refunded, rejected or cancelled. Null while open."
+      - name: hours_to_resolve
+        description: "Hours from the request to its resolution, to one decimal. Null while open."
+
+  - name: fct_settlements
+    description: "One row per completed order: how its money was divided between the shop and the platform when the order completed and the escrow was released to the seller's wallet. Amounts are in the market's currency, and those ending in _usd are converted at the exchange rate of release_date. release_date is in the market's time zone."
+    columns:
+      - name: settlement_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "Order settled. An order is settled once."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop that is paid."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: currency_code
+        description: "Currency of the amounts."
+      - name: release_date
+        description: "Calendar day the money was released to the wallet. Fee revenue is counted on this day."
+        data_tests:
+          - not_null
+      - name: released_at
+        description: "When the money was released to the wallet."
+      - name: items_amount
+        description: "Value of the goods, as on the order."
+      - name: shop_voucher_amount
+        description: "Discount from the shop's own voucher, which the seller bears."
+      - name: refund_amount
+        description: "Value of goods refunded to the buyer through returns before the order completed."
+      - name: commission_fee
+        description: "The marketplace's commission: the rate for the market, category and kind of shop, on the goods after the shop voucher and refunds."
+      - name: service_fee
+        description: "Fee for the free-shipping and cashback programmes the shop has joined."
+      - name: transaction_fee
+        description: "Payment handling fee, at the rate of the payment method."
+      - name: platform_fee_amount
+        description: "What the platform earns on the order: commission_fee plus service_fee plus transaction_fee."
+      - name: shipping_fee_paid_by_buyer
+        description: "Delivery charge the buyer paid after the shipping discount."
+      - name: shipping_rebate_from_platform
+        description: "What the platform adds towards delivery, mainly the value of free-shipping vouchers."
+      - name: actual_shipping_cost
+        description: "What the carrier charged, taken out of the settlement."
+      - name: escrow_amount
+        description: "What reaches the seller's wallet: items_amount less shop_voucher_amount, refund_amount, commission_fee, service_fee and transaction_fee, plus shipping_fee_paid_by_buyer and shipping_rebate_from_platform, less actual_shipping_cost."
+      - name: usd_rate
+        description: "US dollars for one unit of the currency on release_date. Null when dim_exchange_rates has no rate for that day."
+      - name: items_amount_usd
+        description: "items_amount in US dollars."
+      - name: platform_fee_amount_usd
+        description: "platform_fee_amount in US dollars."
+      - name: commission_fee_usd
+        description: "commission_fee in US dollars."
+      - name: service_fee_usd
+        description: "service_fee in US dollars."
+      - name: transaction_fee_usd
+        description: "transaction_fee in US dollars."
+      - name: escrow_amount_usd
+        description: "escrow_amount in US dollars."
+
+  - name: fct_voucher_uses
+    description: "One row per voucher used on an order, with what it took off. An order can carry a shop voucher, a platform voucher and a free-shipping voucher at once, so it can have several rows. Uses on unpaid and cancelled orders are included: keep is_confirmed and leave out is_cancelled for what vouchers really cost. order_date is in the market's time zone."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a use recorded during a load can be here before its voucher.
+    columns:
+      - name: order_voucher_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "Order the voucher was used on."
+        data_tests:
+          - not_null
+      - name: voucher_id
+        description: "Voucher used."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_vouchers')
+                field: voucher_id
+              config:
+                severity: warn
+      - name: issuer_type
+        description: "platform or shop: who issued the voucher. Null while the voucher is missing from the vouchers table."
+      - name: voucher_type
+        description: "fixed_amount off, percentage off, or free_shipping. Null while the voucher is missing from the vouchers table."
+      - name: funded_by
+        description: "platform or shop: who bears the discount."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["platform", "shop"]
+      - name: user_id
+        description: "The buyer of the order."
+      - name: shop_id
+        description: "The shop that sold the order."
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: currency_code
+        description: "Currency of the amounts."
+      - name: order_date
+        description: "Calendar day the buyer placed the order."
+      - name: is_confirmed
+        description: "False while the order is unpaid, and for an order cancelled because the buyer never paid. True for every other order, including those cancelled later."
+      - name: is_cancelled
+        description: "True when the order is cancelled."
+      - name: discount_amount
+        description: "What the voucher took off this order, in the market's currency."
+      - name: discount_amount_usd
+        description: "discount_amount in US dollars, at the exchange rate of order_date."
+      - name: order_items_amount
+        description: "Value of the goods on the whole order (its items_amount). Repeated on every voucher row of the order, so it counts twice when an order's rows are added up."
+      - name: order_items_amount_usd
+        description: "order_items_amount in US dollars, at the exchange rate of order_date."
 
   - name: fct_carts
-    description: "One row per shopping cart, with what it held and whether it became an order. Carts stay here after the application purges them at 30 days. Updated incrementally."
-    meta:
-      domain: sales
-      owner: analytics-engineering
+    description: "One row per shopping cart, with what is in it now. A cart is checked out, or abandoned after a week without activity. Items the user took out again are not counted. Carts arrive within minutes and users hourly, so the cart of a brand-new user has no market or currency until the next load of users. cart_date is in the time zone of the user's market, or the UTC day while the user is missing."
+    # Relationships warn instead of failing: carts arrive within minutes by CDC and users by
+    # the hourly batch, so a brand-new user can be missing for a while.
     columns:
       - name: cart_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: customer_id
-        description: "The customer filling the cart."
+      - name: user_id
+        description: "User the cart belongs to."
         data_tests:
           - not_null
-      - name: channel
-        description: "Where the cart was started."
-        data_tests:
-          - accepted_values:
+          - relationships:
               arguments:
-                values: ["web", "mobile_app"]
+                to: ref('dim_users')
+                field: user_id
+              config:
+                severity: warn
+      - name: market_code
+        description: "Market of the user's account. Null while the user is missing from the users table."
+      - name: currency_code
+        description: "Currency of that market, which cart_value is in. Null while the user is missing from the users table."
+      - name: platform
+        description: "Where the cart was filled: android, ios or web."
       - name: cart_status
-        description: "open, converted or abandoned."
+        description: "active, checked_out or abandoned."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["open", "converted", "abandoned"]
-      - name: order_id
-        description: "The order the cart became, if it was checked out."
-      - name: is_converted
-        description: "True if the cart became an order."
-        meta:
-          glossary_term: CartConversionRate
+                values: ["active", "checked_out", "abandoned"]
+      - name: is_checked_out
+        description: "True when the cart was checked out."
       - name: is_abandoned
-        description: "True if the cart was left for a day without becoming an order."
-        meta:
-          glossary_term: AbandonedCart
+        description: "True when the cart was abandoned: a week passed without activity."
+      - name: items
+        description: "Lines in the cart now, one per variant added. 0 for an empty cart."
+      - name: units
+        description: "Units wanted, summed over those lines. 0 for an empty cart."
+      - name: cart_value
+        description: "Units times the price each item had when it was added, summed over the cart. 0 for an empty cart."
       - name: cart_date
-        description: "Calendar day the cart was started, in UTC."
+        description: "Calendar day the first item was added."
+        data_tests:
+          - not_null
       - name: created_at
-        description: "When the first product was added."
-      - name: item_count
-        description: "Number of different products in the cart at the end."
-      - name: total_quantity
-        description: "Units in the cart at the end."
-      - name: cart_amount
-        description: "Value of the cart at list prices, in USD."
-      - name: minutes_to_convert
-        description: "Minutes from the first product to checkout. Null unless converted."
-      - name: is_purged
-        description: "True once the application has deleted the cart from the source database."
-      - name: _refreshed_at
-        description: "When this row was last recomputed."
+        description: "When the first item was added."
+      - name: updated_at
+        description: "When the cart last changed."
 
   - name: fct_inventory_levels
-    description: "Current stock of each product in each warehouse. One row per product and warehouse."
-    meta:
-      domain: inventory-procurement
-      owner: analytics-engineering
+    description: "One row per variant and place: the stock on hand now, in the seller's own stock or in a fulfilment centre. A variant kept in several places has several rows: add them up for the variant's stock. This is the position now, not a history: the changes are in fct_inventory_movements."
+    # Relationships warn instead of failing: stock levels arrive within minutes by CDC and
+    # variants and fulfilment centres by the hourly batch.
     columns:
-      - name: inventory_level_key
-        description: "Primary key: product id and warehouse id joined by a dash."
+      - name: inventory_level_id
+        description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: product_id
-        description: "The product."
+      - name: variant_id
+        description: "Variant the stock is of."
         data_tests:
           - not_null
-          # The dimension is loaded by the hourly batch and this table within minutes by
-          # CDC, so a brand-new row can arrive here first. The check warns instead of
-          # failing.
           - relationships:
               arguments:
-                to: ref('dim_products')
-                field: product_id
+                to: ref('dim_variants')
+                field: variant_id
               config:
                 severity: warn
-      - name: warehouse_id
-        description: "The warehouse."
+      - name: product_id
+        description: "Product the variant belongs to. Null while the variant is missing from dim_variants."
+      - name: shop_id
+        description: "Shop that lists the product. Null while the variant is missing from dim_variants."
+      - name: fulfilment_centre_id
+        description: "Fulfilment centre holding the stock. Null when the seller holds it."
         data_tests:
-          - not_null
           - relationships:
               arguments:
-                to: ref('dim_warehouses')
-                field: warehouse_id
+                to: ref('dim_fulfilment_centres')
+                field: fulfilment_centre_id
+              config:
+                severity: warn
+      - name: held_by
+        description: "seller when the seller holds the stock, fulfilment_centre when the marketplace does."
       - name: quantity_on_hand
-        description: "Units physically in the warehouse."
-        meta:
-          glossary_term: StockOnHand
-      - name: quantity_reserved
-        description: "Units promised to paid orders that have not shipped yet."
-      - name: quantity_available
-        description: "Units free to sell: on hand minus reserved."
+        description: "Units available to sell now."
       - name: reorder_point
-        description: "Stock level at which the product is bought again."
-        meta:
-          glossary_term: ReorderPoint
-      - name: reorder_quantity
-        description: "Units bought each time the product is reordered."
-      - name: unit_cost
-        description: "Current cost of one unit, in USD."
-      - name: stock_value
-        description: "Units on hand x unit cost."
-        meta:
-          glossary_term: StockValue
-      - name: is_out_of_stock
-        description: "True if no units are on hand."
-      - name: is_below_reorder_point
-        description: "True if stock on hand is at or below the reorder point."
-      - name: last_changed_at
-        description: "When the stock last changed."
+        description: "Level at or below which the seller centre warns that stock is running low."
+      - name: stock_status
+        description: "out_of_stock when no unit is left, low_stock when the quantity is at or below the reorder point, in_stock otherwise."
+      - name: stock_value_at_price
+        description: "Units on hand times the variant's current selling price, in the currency of the shop's market. A sales value, not a cost: the platform does not know what the goods cost the seller. Null while the variant is missing from dim_variants."
+      - name: updated_at
+        description: "When the level last changed."
 
   - name: fct_inventory_movements
-    description: "The stock ledger: one row for every change of stock in a warehouse. Updated incrementally."
-    meta:
-      domain: inventory-procurement
-      owner: analytics-engineering
+    description: "The stock ledger: one row for every change of a variant's stock in one place. Rows are only ever added. movement_date is in the time zone of the shop's market, or the UTC day while the variant is missing from dim_variants."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a movement recorded during a load can be here before its variant.
     columns:
       - name: movement_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: product_id
-        description: "The product that moved."
-        data_tests:
-          - not_null
-      - name: warehouse_id
-        description: "The warehouse whose stock changed."
+      - name: variant_id
+        description: "Variant whose stock changed."
         data_tests:
           - not_null
           - relationships:
               arguments:
-                to: ref('dim_warehouses')
-                field: warehouse_id
+                to: ref('dim_variants')
+                field: variant_id
+              config:
+                severity: warn
+      - name: product_id
+        description: "Product the variant belongs to. Null while the variant is missing from dim_variants."
+      - name: shop_id
+        description: "Shop that lists the product. Null while the variant is missing from dim_variants."
+      - name: fulfilment_centre_id
+        description: "Fulfilment centre where it changed. Null for the seller's own stock."
       - name: movement_type
-        description: "purchase_receipt, sale, return or adjustment."
-        meta:
-          glossary_term: StockMovement
+        description: "restock, sale, cancellation (stock released by a cancelled order), return or adjustment."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["purchase_receipt", "sale", "return", "adjustment"]
+                values: ["restock", "sale", "cancellation", "return", "adjustment"]
       - name: quantity
-        description: "Units moved: positive into the warehouse, negative out of it."
-      - name: quantity_in
-        description: "Units that came in, or 0."
-      - name: quantity_out
-        description: "Units that went out, as a positive number, or 0."
+        description: "Units added (positive) or removed (negative)."
       - name: order_item_id
-        description: "The order line, for a sale or a return."
-      - name: purchase_order_item_id
-        description: "The purchase order line, for a purchase receipt."
-      - name: moved_at
-        description: "When the stock moved."
+        description: "Order line behind a sale, cancellation or return. Null for the other types."
       - name: movement_date
-        description: "Calendar day the stock moved, in UTC."
-      - name: _refreshed_at
-        description: "When this row was last recomputed."
+        description: "Calendar day the movement was recorded."
+        data_tests:
+          - not_null
+      - name: moved_at
+        description: "When the movement was recorded."
 
-  - name: fct_purchase_order_items
-    description: "One row per purchase order line, with what was ordered and received and how long the delivery took."
-    meta:
-      domain: inventory-procurement
-      owner: analytics-engineering
+  - name: fct_product_traffic_daily
+    description: "One row per product and day: how many buyers saw and looked at the product, as the tracking service reports it. The current day's row keeps changing until the day ends. traffic_date is a day in the market's time zone. The key is product_id with traffic_date."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [product_id, traffic_date]
     columns:
-      - name: purchase_order_item_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: purchase_order_id
-        description: "The purchase order the line belongs to."
-        data_tests:
-          - not_null
-      - name: supplier_id
-        description: "The supplier the stock is bought from."
-        data_tests:
-          - relationships:
-              arguments:
-                to: ref('dim_suppliers')
-                field: supplier_id
-      - name: warehouse_id
-        description: "The warehouse the stock is delivered to."
-        data_tests:
-          - relationships:
-              arguments:
-                to: ref('dim_warehouses')
-                field: warehouse_id
       - name: product_id
-        description: "The product bought."
+        description: "Product the figures are for."
         data_tests:
-          - relationships:
-              arguments:
-                to: ref('dim_products')
-                field: product_id
-      - name: purchase_order_status
-        description: "draft, sent, partially_received, received or cancelled."
+          - not_null
+      - name: traffic_date
+        description: "Day the figures are for."
         data_tests:
-          - accepted_values:
-              arguments:
-                values: ["draft", "sent", "partially_received", "received", "cancelled"]
-      - name: quantity_ordered
-        description: "Units ordered from the supplier."
-      - name: quantity_received
-        description: "Units that arrived."
-      - name: fill_rate
-        description: "Share of the ordered units that arrived. Null until the delivery is in."
-        meta:
-          glossary_term: SupplierFillRate
-      - name: unit_cost
-        description: "Price agreed for one unit, in USD."
-      - name: ordered_amount
-        description: "Units ordered x unit cost."
-      - name: received_amount
-        description: "Units received x unit cost."
-      - name: ordered_at
-        description: "When the purchase order was sent."
-      - name: order_date
-        description: "Calendar day the purchase order was sent, in UTC."
-      - name: expected_at
-        description: "When the supplier's lead time says the delivery is due."
-      - name: received_at
-        description: "When the delivery arrived."
-      - name: is_received
-        description: "True once the delivery has arrived."
-      - name: lead_time_days
-        description: "Days from sending the order to receiving the delivery."
-        meta:
-          glossary_term: SupplierLeadTime
-      - name: days_late
-        description: "Days the delivery arrived after it was due. Negative if it was early."
-      - name: is_late
-        description: "True if the delivery arrived after it was due."
+          - not_null
+      - name: shop_id
+        description: "Shop that lists the product."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: category_id
+        description: "Level 3 category the product is listed in."
+      - name: level1_category_id
+        description: "Top-level category of the product."
+      - name: impressions
+        description: "Times the product was shown in search results, category pages and recommendations."
+      - name: page_views
+        description: "Times the product page was opened."
+      - name: unique_visitors
+        description: "Different users who opened the product page that day. Added up over days or products, a user who came back or looked at several products counts more than once."
+      - name: add_to_carts
+        description: "Times the product was added to a cart."
+      - name: likes
+        description: "Times the product was liked."
 
-  - name: fct_product_price_changes
-    description: "One row per change of a product's list price."
-    meta:
-      domain: catalogue
-      owner: analytics-engineering
+  - name: fct_search_keywords_daily
+    description: "One row per market, day and search term: what buyers searched for, as the tracking service reports it. Only the most searched terms are kept. search_date is a day in the market's time zone. The key is market_code, search_date and keyword."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [market_code, search_date, keyword]
     columns:
-      - name: price_change_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: product_id
-        description: "The product whose price changed."
+      - name: market_code
+        description: "Market the searches were made in."
         data_tests:
           - not_null
-          - relationships:
-              arguments:
-                to: ref('dim_products')
-                field: product_id
-      - name: old_price
-        description: "List price before the change, in USD."
-      - name: new_price
-        description: "List price after the change, in USD."
-      - name: change_amount
-        description: "New price minus old price."
-      - name: change_rate
-        description: "Change as a share of the old price."
-      - name: changed_at
-        description: "When the new price took effect."
-      - name: change_date
-        description: "Calendar day the new price took effect, in UTC."
+      - name: search_date
+        description: "Day the searches were made."
+        data_tests:
+          - not_null
+      - name: keyword
+        description: "Search term, lower case."
+        data_tests:
+          - not_null
+      - name: searches
+        description: "Times the term was searched."
+      - name: result_clicks
+        description: "Times a result of such a search was clicked."
+      - name: click_rate
+        description: "result_clicks divided by searches, as a fraction (0.25 = one click for every four searches). Null when searches is 0."
 
   - name: fct_product_reviews
-    description: "One row per product review."
-    meta:
-      domain: service
-      owner: analytics-engineering
+    description: "One row per rating a buyer gave a product after their order completed, one per order line. Reviews the platform has hidden are included: keep is_published for what buyers see. review_date is in the time zone of the shop's market."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a review posted during a load can be here before its product or user.
     columns:
       - name: review_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
+      - name: order_item_id
+        description: "Order line reviewed. A line is reviewed once."
       - name: product_id
-        description: "The product reviewed."
+        description: "Product reviewed."
         data_tests:
           - not_null
           - relationships:
               arguments:
                 to: ref('dim_products')
                 field: product_id
-      - name: customer_id
-        description: "The customer who wrote the review."
+              config:
+                severity: warn
+      - name: shop_id
+        description: "Shop that sold it."
+      - name: user_id
+        description: "Buyer who wrote the review."
         data_tests:
           - relationships:
               arguments:
-                to: ref('dim_customers')
-                field: customer_id
-      - name: order_item_id
-        description: "The order line the review is about."
+                to: ref('dim_users')
+                field: user_id
+              config:
+                severity: warn
+      - name: market_code
+        description: "Market the shop sells in."
       - name: rating
-        description: "Stars given, 1 (worst) to 5 (best)."
-        meta:
-          glossary_term: AverageRating
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: [1, 2, 3, 4, 5]
+        description: "Stars, 1 to 5."
+      - name: has_comment
+        description: "True when the buyer wrote text with the rating."
+      - name: has_media
+        description: "True when the buyer attached photos or a video."
       - name: review_status
-        description: "pending, published or hidden."
+        description: "published, or hidden by the platform for breaking the rules."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["pending", "published", "hidden"]
+                values: ["published", "hidden"]
       - name: is_published
-        description: "True if the review is shown in the shop. Rating figures count only these."
-      - name: reviewed_at
-        description: "When the review was written."
+        description: "True when the review is published."
+      - name: has_seller_reply
+        description: "True when the seller has replied to the review."
+      - name: hours_to_reply
+        description: "Hours from the review to the seller's reply, to one decimal. Null when the seller has not replied."
       - name: review_date
-        description: "Calendar day the review was written, in UTC."
+        description: "Calendar day the review was posted."
+        data_tests:
+          - not_null
+      - name: reviewed_at
+        description: "When the review was posted."
+
+  - name: fct_chats
+    description: "One row per conversation between a buyer and a shop, with its message counts. The messages themselves are not kept. How fast a shop answers counts towards its standing. chat_date is in the time zone of the shop's market."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a chat started during a load can be here before its user.
+    columns:
+      - name: conversation_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: user_id
+        description: "Buyer who started the chat."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_users')
+                field: user_id
+              config:
+                severity: warn
+      - name: shop_id
+        description: "Shop written to."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: order_id
+        description: "Order the chat is about. Null for a question before buying."
+      - name: is_pre_sale
+        description: "True when the chat is not about an order: a question before buying."
+      - name: buyer_messages
+        description: "Messages the buyer sent."
+      - name: shop_messages
+        description: "Messages a person at the shop sent. Zero when the shop never answered."
+      - name: is_answered
+        description: "True when a person at the shop sent at least one message. The shop's automatic reply does not count."
+      - name: is_auto_replied
+        description: "True when the shop's automatic reply answered first."
+      - name: first_response_seconds
+        description: "Seconds until a person at the shop first answered. Null when nobody did."
+      - name: first_response_minutes
+        description: "The same in minutes, to one decimal. Null when nobody answered."
+      - name: is_answered_in_time
+        description: "True when a person at the shop first answered within 12 hours, which is what the marketplace asks of a shop. False when nobody answered or the answer came later."
+      - name: chat_date
+        description: "Calendar day the buyer sent the first message."
+        data_tests:
+          - not_null
+      - name: started_at
+        description: "When the buyer sent the first message."
+      - name: last_message_at
+        description: "When the last message was sent."
 
   - name: fct_support_tickets
-    description: "One row per support request, with how long the first reply and the resolution took."
-    meta:
-      domain: service
-      owner: analytics-engineering
+    description: "One row per request for help a buyer or seller sent to the marketplace's own support team. The market is that of the account that asked, and open_date is in that market's time zone."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a ticket opened during a load can be here before the shop it concerns.
     columns:
       - name: ticket_id
         description: "Primary key."
         data_tests:
           - unique
           - not_null
-      - name: customer_id
-        description: "The customer who asked."
+      - name: requester_type
+        description: "buyer or seller."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["buyer", "seller"]
+      - name: user_id
+        description: "Account that asked."
         data_tests:
           - not_null
+      - name: shop_id
+        description: "Shop concerned: the asker's own shop for a seller, the shop complained about for a buyer. Null when no shop is involved."
+        data_tests:
           - relationships:
               arguments:
-                to: ref('dim_customers')
-                field: customer_id
+                to: ref('dim_shops')
+                field: shop_id
+              config:
+                severity: warn
       - name: order_id
-        description: "The order the request is about, if any."
+        description: "Order the ticket is about. Null for general questions."
+      - name: market_code
+        description: "Market of the account that asked."
       - name: ticket_category
-        description: "What the request is about."
+        description: "delivery, payment, refund, account, product, seller_dispute, payout or other."
         data_tests:
           - accepted_values:
               arguments:
-                values: ["delivery", "payment", "product", "returns", "account", "other"]
+                values: ["delivery", "payment", "refund", "account", "product", "seller_dispute", "payout", "other"]
       - name: priority
-        description: "low, normal or high."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["low", "normal", "high"]
+        description: "low, normal, high or urgent."
       - name: contact_channel
-        description: "How the customer got in touch."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["email", "chat", "phone"]
+        description: "How the request came in: chat, email or phone."
       - name: ticket_status
-        description: "open, pending, resolved or closed."
+        description: "open, pending (waiting for the asker), resolved or closed."
         data_tests:
           - accepted_values:
               arguments:
                 values: ["open", "pending", "resolved", "closed"]
       - name: is_resolved
-        description: "True if the request is resolved or closed."
-      - name: opened_at
-        description: "When the customer sent the request."
-      - name: open_date
-        description: "Calendar day the request was sent, in UTC."
-      - name: first_response_at
-        description: "When an agent first replied."
-      - name: resolved_at
-        description: "When the request was resolved."
-      - name: hours_to_first_response
-        description: "Hours from the request to the first reply."
-        meta:
-          glossary_term: FirstResponseTime
-      - name: hours_to_resolution
-        description: "Hours from the request to its resolution."
-        meta:
-          glossary_term: ResolutionTime
+        description: "True when the status is resolved or closed."
       - name: satisfaction_score
-        description: "The customer's rating of the support, 1 to 5. Null if they did not answer."
-        meta:
-          glossary_term: CustomerSatisfaction
+        description: "The asker's rating of the help, 1 to 5. Null if not given."
+      - name: open_date
+        description: "Calendar day the ticket was opened."
+        data_tests:
+          - not_null
+      - name: opened_at
+        description: "When the ticket was opened."
+      - name: first_response_at
+        description: "When an agent first answered. Null until then."
+      - name: resolved_at
+        description: "When the ticket was resolved. Null until then."
+      - name: hours_to_first_response
+        description: "Hours from opening to the first answer of an agent, to two decimals. Null until answered."
+      - name: hours_to_resolution
+        description: "Hours from opening to resolution, to two decimals. Null until resolved."
+
+  - name: fct_penalty_points
+    description: "One row per penalty the marketplace gave a shop for breaking its rules. Points add up within a calendar quarter and bring restrictions at set totals. Rows are only ever added. issue_date is in the market's time zone."
+    columns:
+      - name: penalty_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop penalised."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: violation_type
+        description: "late_shipment, non_fulfilment (the seller cancelled or never shipped), prohibited_listing, counterfeit, spam_listing, abusive_chat or fake_orders."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["late_shipment", "non_fulfilment", "prohibited_listing", "counterfeit", "spam_listing", "abusive_chat", "fake_orders"]
+      - name: points
+        description: "Points given, 1 to 3 by how serious the violation is."
+      - name: order_id
+        description: "Order behind the penalty. Null for listing and chat violations."
+      - name: product_id
+        description: "Listing behind the penalty. Null for order and chat violations."
+      - name: quarter
+        description: "Calendar quarter the points count in, for example 2026-Q4. Totals start again each quarter."
+      - name: issue_date
+        description: "Calendar day the points were given."
+        data_tests:
+          - not_null
+      - name: issued_at
+        description: "When the points were given."
+
+  - name: fct_listing_status_changes
+    description: "One row for every change of a product listing's status: review, delisting and bans. Rows are only ever added. change_date is in the market's time zone."
+    columns:
+      - name: status_change_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: "Product whose status changed."
+        data_tests:
+          - not_null
+      - name: shop_id
+        description: "Shop that lists the product."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: level1_category_id
+        description: "Top-level category of the product."
+      - name: from_status
+        description: "Status before. Null for the row written when the listing was created."
+      - name: to_status
+        description: "Status after: draft, pending_review, active, delisted or banned."
+      - name: reason
+        description: "Why, for example review_passed, seller_request, out_of_stock, prohibited_item, counterfeit or wrong_category."
+      - name: changed_by
+        description: "seller, platform_staff or system."
+      - name: change_date
+        description: "Calendar day the status changed."
+        data_tests:
+          - not_null
+      - name: changed_at
+        description: "When the status changed."
+
+  - name: fct_shop_status_changes
+    description: "One row for every change of a shop's status: verification, holidays, suspensions and closures. Rows are only ever added. change_date is in the market's time zone."
+    columns:
+      - name: status_change_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop whose status changed."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: shop_type
+        description: "Kind of shop now: standard, preferred or mall."
+      - name: from_status
+        description: "Status before. Null for the row written when the shop was opened."
+      - name: to_status
+        description: "Status after: pending_review, active, on_holiday, suspended or closed."
+      - name: reason
+        description: "Why, for example documents_verified, seller_request, too_many_penalty_points or counterfeit_goods."
+      - name: changed_by
+        description: "seller, platform_staff or system."
+      - name: change_date
+        description: "Calendar day the status changed."
+        data_tests:
+          - not_null
+      - name: changed_at
+        description: "When the status changed."
+
+  - name: fct_wallet_transactions
+    description: "The ledger of sellers' wallets: one row per change. Income from settled orders, withdrawals to the bank, ad credit bought from the wallet, adjustments and penalties. Rows are only ever added, and a shop's rows add up to its wallet balance. activity_date is in the market's time zone."
+    columns:
+      - name: wallet_transaction_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop whose wallet changed."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: currency_code
+        description: "Currency of the amount."
+      - name: transaction_type
+        description: "order_income, withdrawal, ad_top_up, adjustment or penalty."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["order_income", "withdrawal", "ad_top_up", "adjustment", "penalty"]
+      - name: amount
+        description: "Money added (positive) or taken (negative), in the market's currency."
+      - name: order_id
+        description: "Order whose settlement this is. Null for other types."
+      - name: withdrawal_id
+        description: "Withdrawal this is. Null for other types."
+      - name: activity_date
+        description: "Calendar day the wallet changed."
+        data_tests:
+          - not_null
+      - name: transacted_at
+        description: "When the wallet changed."
+
+  - name: fct_withdrawals
+    description: "One row per transfer from a seller's wallet to their bank account, on request or on the weekly automatic payout. request_date is in the market's time zone."
+    columns:
+      - name: withdrawal_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop withdrawing."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: currency_code
+        description: "Currency of the amount."
+      - name: amount
+        description: "Amount sent to the bank, in the market's currency."
+      - name: bank_name
+        description: "Bank the money goes to."
+      - name: withdrawal_status
+        description: "processing, completed, or failed, in which case the money goes back to the wallet as an adjustment."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["processing", "completed", "failed"]
+      - name: request_date
+        description: "Calendar day the withdrawal was requested."
+        data_tests:
+          - not_null
+      - name: requested_at
+        description: "When the withdrawal was requested."
+      - name: completed_at
+        description: "When the bank confirmed it. Null until then."
+      - name: hours_to_complete
+        description: "Hours from the request to the bank's confirmation, to one decimal. Null until confirmed."
+
+  - name: fct_coin_transactions
+    description: "The ledger of loyalty coins: one row per change of a user's coins. Earned on completed orders, reviews and daily check-ins, spent at checkout, given back and expired. Rows are only ever added, and a user's rows add up to their coin balance. transaction_date is in the time zone of the user's market."
+    columns:
+      - name: coin_transaction_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: user_id
+        description: "User whose coins changed."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market of the user's account."
+      - name: transaction_type
+        description: "earned_order, earned_review, earned_check_in, spent_order, refunded (coins given back for a cancelled order) or expired."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["earned_order", "earned_review", "earned_check_in", "spent_order", "refunded", "expired"]
+      - name: coins
+        description: "Coins added (positive) or taken (negative). One coin is worth one hundredth of a US dollar in the market's currency."
+      - name: order_id
+        description: "Order the coins were earned on or spent on. Null for check-ins and expiry."
+      - name: transaction_date
+        description: "Calendar day the coins changed."
+        data_tests:
+          - not_null
+      - name: transacted_at
+        description: "When the coins changed."
+
+  - name: fct_ad_daily
+    description: "One row per ad, day and placement: what the ad did, as the ad system reports it. One ad is one product in one campaign. The current day's rows keep changing until the day ends. Orders and sales are those credited to a click: placed within 7 days of it and counted on the day of the click, not of the order. stat_date is a day in the market's time zone. The key is ad_id, stat_date and placement."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so figures for a new ad can be here before its product.
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [ad_id, stat_date, placement]
+    columns:
+      - name: ad_id
+        description: "Ad the figures are for."
+        data_tests:
+          - not_null
+      - name: stat_date
+        description: "Day the figures are for."
+        data_tests:
+          - not_null
+      - name: placement
+        description: "Where the ad was shown: search, daily_discover, similar_products or shop_page."
+        data_tests:
+          - not_null
+      - name: ad_campaign_id
+        description: "Campaign the ad belongs to."
+      - name: product_id
+        description: "Product the ad promotes."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+              config:
+                severity: warn
+      - name: shop_id
+        description: "Shop that runs and pays for the campaign."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: currency_code
+        description: "Currency of spend and sales_amount."
+      - name: campaign_type
+        description: "Kind of campaign: search, discovery or shop."
+      - name: impressions
+        description: "Times the ad was shown."
+      - name: clicks
+        description: "Times it was clicked."
+      - name: spend
+        description: "What those clicks cost the seller, in the market's currency. Ad spend is the platform's advertising revenue."
+      - name: orders
+        description: "Orders placed within 7 days of a click on the ad, counted on the day of the click."
+      - name: items_sold
+        description: "Units in those orders."
+      - name: sales_amount
+        description: "Value of those orders' lines for the advertised product, in the market's currency."
+      - name: spend_usd
+        description: "spend in US dollars, at the exchange rate of stat_date."
+      - name: sales_amount_usd
+        description: "sales_amount in US dollars, at the exchange rate of stat_date."
+
+  - name: fct_ad_clicks
+    description: "One row per paid click on an ad, with the ad's campaign, product, shop and market. Rows are only ever added. click_date is in the time zone of the shop's market."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a click made during a load can be here before its user.
+    columns:
+      - name: ad_click_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: ad_id
+        description: "Ad that was clicked: one product in one campaign."
+        data_tests:
+          - not_null
+      - name: ad_keyword_id
+        description: "Keyword that showed the ad. Null for clicks that did not come from a search."
+      - name: ad_campaign_id
+        description: "Campaign the ad belongs to."
+      - name: product_id
+        description: "Product the ad promotes."
+      - name: shop_id
+        description: "Shop that runs and pays for the campaign."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: campaign_type
+        description: "Kind of campaign: search, discovery or shop."
+      - name: user_id
+        description: "User who clicked."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_users')
+                field: user_id
+              config:
+                severity: warn
+      - name: placement
+        description: "Where the ad was shown: search, daily_discover, similar_products or shop_page."
+      - name: cost
+        description: "What the click cost the seller, in the currency of the shop's market."
+      - name: click_date
+        description: "Calendar day the user clicked."
+        data_tests:
+          - not_null
+      - name: clicked_at
+        description: "When the user clicked."
+
+  - name: fct_ad_credit_transactions
+    description: "The ledger of shops' prepaid advertising credit: one row per change. Top-ups, free credit from the platform, each day's ad spend, and refunds. Rows are only ever added, and a shop's rows add up to its ad credit balance. transaction_date is in the market's time zone."
+    columns:
+      - name: ad_credit_transaction_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop whose credit changed."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: currency_code
+        description: "Currency of the amount."
+      - name: transaction_type
+        description: "top_up (the seller bought credit), free_credit (given by the platform), daily_spend (one row per shop and day with ad spend) or refund."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["top_up", "free_credit", "daily_spend", "refund"]
+      - name: amount
+        description: "Credit added (positive) or used (negative), in the market's currency."
+      - name: amount_usd
+        description: "amount in US dollars, at the exchange rate of transaction_date."
+      - name: transaction_date
+        description: "Calendar day the credit changed."
+        data_tests:
+          - not_null
+      - name: transacted_at
+        description: "When the credit changed."
+
+  - name: fct_affiliate_conversions
+    description: "One row per order line bought after a click on an affiliate's link, with the commission the platform owes the affiliate for it. Conversions in every status are here: a rejected one, whose order was cancelled or returned, earns the affiliate nothing. order_date is the day the order was placed, in the market's time zone."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a conversion recorded during a load can be here before its affiliate.
+    columns:
+      - name: affiliate_conversion_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: affiliate_id
+        description: "Affiliate whose link led to the order."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_affiliates')
+                field: affiliate_id
+              config:
+                severity: warn
+      - name: affiliate_tier
+        description: "The affiliate's tier now: standard, premium or key_opinion_leader."
+      - name: main_channel
+        description: "Where the affiliate mostly shares links: tiktok, facebook, instagram, youtube, blog or messaging."
+      - name: order_id
+        description: "Order that followed the click."
+      - name: order_item_id
+        description: "Order line the commission is on."
+      - name: shop_id
+        description: "The shop that sold the line."
+      - name: product_id
+        description: "Product sold."
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: currency_code
+        description: "Currency of the amounts."
+      - name: order_date
+        description: "Calendar day the buyer placed the order."
+      - name: conversion_status
+        description: "pending until the order completes, then approved. rejected if the order is cancelled or returned, paid once paid out."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["pending", "approved", "rejected", "paid"]
+      - name: line_amount
+        description: "Value of the order line: unit price times quantity, in the market's currency."
+      - name: line_amount_usd
+        description: "line_amount in US dollars, at the exchange rate of order_date."
+      - name: commission_rate
+        description: "Commission as a fraction of the line's value (0.05 = 5%)."
+      - name: commission_amount
+        description: "Commission for the line, in the market's currency, whatever the status of the conversion. Owed only once the conversion is approved or paid."
+      - name: commission_amount_usd
+        description: "commission_amount in US dollars, at the exchange rate of order_date."
+      - name: clicked_at
+        description: "When the buyer clicked the affiliate's link."
+      - name: created_at
+        description: "When the conversion was recorded, at checkout."
+
+  - name: fct_live_sessions
+    description: "One row per live-stream selling session held by a shop, with its audience and what was sold from it. Sales count the order lines bought from the stream, on confirmed orders that are not cancelled. session_date is the day the stream went live, in the market's time zone."
+    columns:
+      - name: live_session_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop that held the session."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: title
+        description: "Title shown to viewers."
+      - name: session_date
+        description: "Calendar day the stream went live."
+        data_tests:
+          - not_null
+      - name: started_at
+        description: "When the stream went live."
+      - name: ended_at
+        description: "When it ended. Null while it is live."
+      - name: duration_minutes
+        description: "Minutes from start to end, rounded to a whole minute. Null while the session is live."
+      - name: peak_viewers
+        description: "Most viewers watching at one moment."
+      - name: total_viewers
+        description: "Different users who watched."
+      - name: likes
+        description: "Likes given during the stream."
+      - name: comments
+        description: "Comments posted during the stream."
+      - name: orders
+        description: "Different orders with a line bought from the stream. 0 when none."
+      - name: units_sold
+        description: "Units on the lines bought from the stream. 0 when none."
+      - name: sales_amount
+        description: "Value of those lines (unit price times quantity), in the market's currency. 0 when none."
+      - name: sales_amount_usd
+        description: "sales_amount in US dollars, at the exchange rate of the day each order was placed."
+
+  - name: dim_brands
+    description: "One row per brand that products can be listed under, with how widely it is carried."
+    columns:
+      - name: brand_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: brand_name
+        description: "Brand name as printed on the product."
+      - name: is_authorised
+        description: "True when the brand owner has an official store in the mall. Listings of the brand by other shops are then checked for counterfeits."
+      - name: is_active
+        description: "False once the brand can no longer be chosen for a listing."
+      - name: products
+        description: "Listings of the brand in any status, over all markets. 0 when none."
+      - name: active_products
+        description: "Of those, listings on sale now."
+      - name: shops
+        description: "Different shops with at least one listing of the brand on sale now."
+
+  - name: dim_shop_promotions
+    description: "One row per promotion a seller runs in their own shop and pays for: a price discount, a bundle deal or an add-on deal. start_date and end_date are in the market's time zone."
+    columns:
+      - name: shop_promotion_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop running the promotion."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: promotion_name
+        description: "Name the seller gave the promotion."
+      - name: promotion_type
+        description: "discount (a lower price for a while), bundle_deal (buy several for less) or add_on_deal (a cheaper extra with a main item)."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["discount", "bundle_deal", "add_on_deal"]
+      - name: promotion_status
+        description: "upcoming, ongoing, ended or cancelled by the seller."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["upcoming", "ongoing", "ended", "cancelled"]
+      - name: starts_at
+        description: "When the promotion starts."
+      - name: ends_at
+        description: "When the promotion ends."
+      - name: start_date
+        description: "Calendar day the promotion starts."
+      - name: end_date
+        description: "Calendar day the promotion ends."
+      - name: duration_days
+        description: "Days from start to end, to one decimal."
+      - name: variants
+        description: "Variants in the promotion. 0 when none has been added."
+
+  - name: dim_ad_keywords
+    description: "One row per search term a search ad bids on, with the ad's campaign, shop, market and product. One ad is one product in one campaign."
+    columns:
+      - name: ad_keyword_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: ad_id
+        description: "Search ad the keyword belongs to."
+        data_tests:
+          - not_null
+      - name: ad_campaign_id
+        description: "Campaign the ad belongs to."
+      - name: shop_id
+        description: "Shop that runs and pays for the campaign."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: product_id
+        description: "Product the ad promotes."
+      - name: keyword
+        description: "Search term bid on, in lower case so that it matches the terms buyers search."
+      - name: match_type
+        description: "broad (searches containing or close to the term) or exact."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["broad", "exact"]
+      - name: bid_amount
+        description: "Most the seller pays for a click from this keyword, in the market's currency."
+      - name: keyword_status
+        description: "active or paused."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["active", "paused"]
+      - name: created_at
+        description: "When the keyword was added."
+
+  - name: dim_shop_staff
+    description: "One row per person with access to a shop's seller centre, and their role. The owner is always in it. Holds no personal data: join dim_users on user_id for the person."
+    columns:
+      - name: shop_staff_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_id
+        description: "Shop the person works for."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: user_id
+        description: "The person's account."
+        data_tests:
+          - not_null
+      - name: role
+        description: "owner, manager, customer_service, warehouse or marketing. Decides what the person can see and do."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["owner", "manager", "customer_service", "warehouse", "marketing"]
+      - name: is_owner
+        description: "True for the owner of the shop."
+      - name: is_active
+        description: "False once access has been taken away."
+      - name: granted_at
+        description: "When access was given."
+
+  - name: dim_buyers
+    description: "One row per user who has bought: what describes them as a buyer, over all time. A purchase is a confirmed order that is not cancelled, so a user whose orders were all unpaid or cancelled has no row. Amounts are in the buyer's market currency unless the name ends in _usd. Dates are in the market's time zone."
+    columns:
+      - name: user_id
+        description: "Primary key. Join dim_users for the account."
+        data_tests:
+          - unique
+          - not_null
+      - name: market_code
+        description: "Market the buyer orders in."
+      - name: currency_code
+        description: "Currency of that market."
+      - name: first_order_date
+        description: "Calendar day of the buyer's first purchase."
+        data_tests:
+          - not_null
+      - name: first_order_month
+        description: "First day of the month of that purchase: the buyer's cohort."
+      - name: last_order_date
+        description: "Calendar day of the buyer's latest purchase."
+      - name: orders
+        description: "Purchases the buyer has made."
+        data_tests:
+          - not_null
+      - name: is_repeat_buyer
+        description: "True when the buyer has bought more than once."
+      - name: shops_bought_from
+        description: "Different shops the buyer has bought from."
+      - name: units
+        description: "Units bought."
+      - name: lifetime_spend
+        description: "What the buyer has paid over all purchases: goods less vouchers and coins, plus shipping."
+      - name: lifetime_spend_usd
+        description: "lifetime_spend in US dollars, each order at the exchange rate of its day."
+      - name: lifetime_gmv_usd
+        description: "Value of the goods the buyer bought, before vouchers, coins and shipping, in US dollars. The figure the marts call GMV."
+      - name: cod_share
+        description: "Share of the purchases paid by cash on delivery, as a fraction (0.4 = 40%)."
+      - name: favourite_level1_category_id
+        description: "Top-level category the buyer has spent most on. Null when none of their products has a category yet."
+      - name: favourite_category
+        description: "Name of that category."
+
+  - name: fct_order_status_changes
+    description: "One row for every change of an order's status, with the order's buyer, shop and market. Rows are only ever added. change_date is in the market's time zone."
+    columns:
+      - name: status_change_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "Order whose status changed."
+        data_tests:
+          - not_null
+      - name: user_id
+        description: "The buyer of the order."
+      - name: shop_id
+        description: "The shop that sold the order."
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: from_status
+        description: "Status before. Null for the row written when the order was placed."
+      - name: to_status
+        description: "Status after: unpaid, to_ship, shipped, delivered, completed or cancelled."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["unpaid", "to_ship", "shipped", "delivered", "completed", "cancelled"]
+      - name: change_date
+        description: "Calendar day the status changed."
+        data_tests:
+          - not_null
+      - name: changed_at
+        description: "When the status changed."
+      - name: hours_since_previous_status
+        description: "Hours the order spent in the status before, to one decimal. Null for the order's first row."
+
+  - name: fct_parcel_scans
+    description: "One row per scan of a parcel on its way, as the carrier reports it, with the parcel's order, shop, market and delivery service. Rows are only ever added. scan_date is in the market's time zone."
+    columns:
+      - name: tracking_event_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shipment_id
+        description: "Parcel that was scanned."
+        data_tests:
+          - not_null
+      - name: order_id
+        description: "Order in the parcel."
+      - name: shop_id
+        description: "The shop that sold the order."
+      - name: market_code
+        description: "Market the order was placed in."
+      - name: logistics_channel_id
+        description: "Delivery service carrying the parcel."
+      - name: carrier_name
+        description: "Name of the carrier."
+      - name: service_level
+        description: "economy, standard, express, same_day, or cross_border for parcels shipped from another country."
+      - name: event_code
+        description: "label_created, picked_up, arrived_at_hub, departed_hub, out_for_delivery, delivery_attempt_failed, delivered, returning_to_sender, returned_to_sender or lost."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["label_created", "picked_up", "arrived_at_hub", "departed_hub", "out_for_delivery", "delivery_attempt_failed", "delivered", "returning_to_sender", "returned_to_sender", "lost"]
+      - name: location_city
+        description: "City where the scan happened."
+      - name: scan_date
+        description: "Calendar day of the scan."
+        data_tests:
+          - not_null
+      - name: scanned_at
+        description: "When the scan happened."
+      - name: hours_since_previous_scan
+        description: "Hours since the scan before on the same parcel, to one decimal. Null for the parcel's first scan."
+
+  - name: fct_voucher_claims
+    description: "One row per voucher saved to a user's wallet. It is then used on an order or left to expire. The market is the one the voucher is valid in, and claim_date is in its time zone."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a claim made during a load can be here before its user.
+    columns:
+      - name: voucher_claim_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: voucher_id
+        description: "Voucher claimed."
+        data_tests:
+          - not_null
+      - name: user_id
+        description: "User who claimed it."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_users')
+                field: user_id
+              config:
+                severity: warn
+      - name: market_code
+        description: "Market the voucher is valid in."
+      - name: issuer_type
+        description: "platform or shop: who issued the voucher and pays for the discount."
+      - name: shop_id
+        description: "Shop that issued the voucher. Null for a platform voucher."
+      - name: voucher_type
+        description: "fixed_amount off, percentage off, or free_shipping."
+      - name: claim_status
+        description: "claimed, used on an order, or expired unused."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["claimed", "used", "expired"]
+      - name: is_used
+        description: "True when the voucher was used on an order."
+      - name: is_expired
+        description: "True when the voucher expired unused."
+      - name: claim_date
+        description: "Calendar day the user claimed the voucher."
+        data_tests:
+          - not_null
+      - name: claimed_at
+        description: "When the user claimed the voucher."
+      - name: used_at
+        description: "When it was used. Null until then."
+      - name: days_to_use
+        description: "Days from claim to use, to one decimal. Null for a voucher not used."
+
+  - name: fct_campaign_enrolments
+    description: "One row per variant a shop has enrolled in a platform campaign, with the price and stock it commits and the discount that price gives. Enrolments in every status are here: keep is_approved for offers buyers can see. Prices are in the market's currency. enrolment_date is in the market's time zone."
+    columns:
+      - name: campaign_product_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: campaign_id
+        description: "Campaign the variant is enrolled in."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the campaign runs in."
+      - name: campaign_type
+        description: "double_day (9.9, 11.11 and the like), payday, brand_day or flash_sale."
+      - name: variant_id
+        description: "Variant enrolled."
+        data_tests:
+          - not_null
+      - name: product_id
+        description: "Product the variant belongs to."
+      - name: shop_id
+        description: "Shop that lists the product."
+      - name: campaign_product_status
+        description: "pending until the platform has checked the offer, then approved or rejected."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["pending", "approved", "rejected"]
+      - name: is_approved
+        description: "True when the platform approved the offer."
+      - name: campaign_price
+        description: "Price the variant sells at while the campaign runs."
+      - name: list_price
+        description: "The variant's list price now, before any discount."
+      - name: discount_rate
+        description: "Share of the list price the campaign price takes off: 1 minus campaign_price over list_price, as a fraction (0.25 = 25%)."
+      - name: campaign_stock
+        description: "Units the seller has set aside for the campaign."
+      - name: enrolment_date
+        description: "Calendar day the seller enrolled the variant."
+      - name: enrolled_at
+        description: "When the seller enrolled the variant."
+
+  - name: fct_shop_promotion_items
+    description: "One row per variant in a shop promotion, with the price it sells at while the promotion runs and the discount that price gives. Prices are in the market's currency. start_date and end_date are in the market's time zone."
+    columns:
+      - name: shop_promotion_item_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_promotion_id
+        description: "Promotion the variant is in."
+        data_tests:
+          - not_null
+      - name: shop_id
+        description: "Shop running the promotion."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: promotion_type
+        description: "discount (a lower price for a while), bundle_deal (buy several for less) or add_on_deal (a cheaper extra with a main item)."
+      - name: promotion_status
+        description: "upcoming, ongoing, ended or cancelled by the seller."
+      - name: variant_id
+        description: "Variant on promotion."
+        data_tests:
+          - not_null
+      - name: product_id
+        description: "Product the variant belongs to."
+      - name: promotion_price
+        description: "Price of the variant during the promotion."
+      - name: list_price
+        description: "The variant's list price now, before any discount."
+      - name: discount_rate
+        description: "Share of the list price the promotion price takes off: 1 minus promotion_price over list_price, as a fraction (0.25 = 25%)."
+      - name: purchase_limit
+        description: "Most units one buyer may take at the promotion price. Null for no limit."
+      - name: start_date
+        description: "Calendar day the promotion starts."
+      - name: end_date
+        description: "Calendar day the promotion ends."
+      - name: added_at
+        description: "When the variant was added to the promotion."
+
+  - name: fct_product_price_changes
+    description: "One row for every change of a variant's selling price, with its product, shop and market. The first price of a variant is a row too, with direction initial. Rows are only ever added. Prices are in the market's currency. change_date is in the market's time zone."
+    columns:
+      - name: price_change_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: variant_id
+        description: "Variant whose price changed."
+        data_tests:
+          - not_null
+      - name: product_id
+        description: "Product the variant belongs to."
+      - name: shop_id
+        description: "Shop that lists the product."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: currency_code
+        description: "Currency of the prices."
+      - name: change_reason
+        description: "initial, seller_update, shop_promotion or campaign."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["initial", "seller_update", "shop_promotion", "campaign"]
+      - name: old_price
+        description: "Price before. Null for the first price."
+      - name: new_price
+        description: "Price after."
+      - name: price_change
+        description: "new_price minus old_price: negative for a cut. Null for the first price."
+      - name: price_change_percent
+        description: "The change as a percentage of the old price, to two decimals (-10.00 = a cut of 10%). Null for the first price."
+      - name: direction
+        description: "initial for the first price, increase, decrease, or unchanged when the price was set to the same value."
+      - name: change_date
+        description: "Calendar day the price changed."
+        data_tests:
+          - not_null
+      - name: changed_at
+        description: "When the price changed."
+
+  - name: fct_shop_follows
+    description: "One row per user following a shop, now or in the past: a follow that was undone stays, with is_active false. Followers see the shop's new products and vouchers in their feed. follow_date is in the time zone of the shop's market."
+    # Relationships warn instead of failing: the hourly batch loads one table after another,
+    # so a follow made during a load can be here before its user.
+    columns:
+      - name: follow_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: user_id
+        description: "The follower."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_users')
+                field: user_id
+              config:
+                severity: warn
+      - name: shop_id
+        description: "The shop followed."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: is_active
+        description: "False once the user has unfollowed."
+      - name: follow_date
+        description: "Calendar day the user started following."
+        data_tests:
+          - not_null
+      - name: followed_at
+        description: "When the user started following."
+      - name: updated_at
+        description: "When the row last changed. For a follow that is no longer active, about when the user unfollowed."
+
+  - name: fct_shop_daily
+    description: "One row per shop and day with any activity: what the shop sold, its traffic, its advertising, its chats and its returns, side by side. Each measure is counted on its own day: sales on the day the order was placed, ad results on the day of the click, chats on the day they started, returns on the day they were requested. Sales count confirmed orders that are not cancelled. Amounts are in the market's currency unless the name ends in _usd. Days are in the market's time zone."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [shop_id, activity_date]
+    columns:
+      - name: shop_id
+        description: "Shop the figures are for."
+        data_tests:
+          - not_null
+      - name: activity_date
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: market_code
+        description: "Market the shop sells in."
+      - name: currency_code
+        description: "Currency of that market."
+      - name: orders
+        description: "Confirmed orders placed that day that are not cancelled."
+      - name: buyers
+        description: "Different buyers with such an order."
+      - name: units_sold
+        description: "Units on those orders."
+      - name: sales_amount
+        description: "Value of the goods on those orders, after the seller's own price discounts and before vouchers and shipping."
+      - name: sales_amount_usd
+        description: "sales_amount in US dollars, at the exchange rate of the day."
+      - name: cancelled_orders
+        description: "Confirmed orders placed that day that were cancelled later."
+      - name: impressions
+        description: "Times the shop's products were shown in search results, category pages and recommendations."
+      - name: page_views
+        description: "Times a product page of the shop was opened."
+      - name: unique_visitors
+        description: "Product page visitors, added up over the shop's products. A user who looked at two products counts twice."
+      - name: add_to_carts
+        description: "Times a product of the shop was added to a cart."
+      - name: ad_impressions
+        description: "Times the shop's ads were shown."
+      - name: ad_clicks
+        description: "Times they were clicked."
+      - name: ad_spend
+        description: "What those clicks cost the shop."
+      - name: ad_spend_usd
+        description: "ad_spend in US dollars, at the exchange rate of the day."
+      - name: ad_orders
+        description: "Orders placed within 7 days of a click made that day."
+      - name: ad_sales_amount
+        description: "Value of the advertised products on those orders."
+      - name: ad_sales_amount_usd
+        description: "ad_sales_amount in US dollars, at the exchange rate of the day."
+      - name: chats
+        description: "Chats buyers started with the shop that day."
+      - name: chats_answered_in_time
+        description: "Of those, chats a person at the shop answered within 12 hours."
+      - name: returns_requested
+        description: "Return and refund requests buyers raised that day."
+
+  - name: fct_product_daily
+    description: "One row per product and day on which it was sold, viewed or advertised. Sales count order lines on confirmed orders that are not cancelled, by the day the order was placed. Traffic and ad figures are as the tracking and ad systems report them, and the current day keeps changing until it ends. Amounts are in the market's currency unless the name ends in _usd. Days are in the market's time zone."
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [product_id, activity_date]
+    columns:
+      - name: product_id
+        description: "Product the figures are for."
+        data_tests:
+          - not_null
+      - name: activity_date
+        description: "Calendar day."
+        data_tests:
+          - not_null
+      - name: shop_id
+        description: "Shop that lists the product."
+      - name: market_code
+        description: "Market that shop sells in."
+      - name: currency_code
+        description: "Currency of that market."
+      - name: level1_category_id
+        description: "Top-level category of the product. Null while the product is missing from dim_products."
+      - name: orders
+        description: "Different orders with the product."
+      - name: units_sold
+        description: "Units of the product sold."
+      - name: sales_amount
+        description: "Value of the lines sold: unit price times quantity."
+      - name: sales_amount_usd
+        description: "sales_amount in US dollars, at the exchange rate of the day."
+      - name: impressions
+        description: "Times the product was shown in search results, category pages and recommendations."
+      - name: page_views
+        description: "Times the product page was opened."
+      - name: unique_visitors
+        description: "Different users who opened the product page that day."
+      - name: add_to_carts
+        description: "Times the product was added to a cart."
+      - name: ad_impressions
+        description: "Times ads for the product were shown."
+      - name: ad_clicks
+        description: "Times they were clicked."
+      - name: ad_spend
+        description: "What those clicks cost the shop."
+      - name: ad_spend_usd
+        description: "ad_spend in US dollars, at the exchange rate of the day."

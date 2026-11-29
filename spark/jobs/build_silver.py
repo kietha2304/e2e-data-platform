@@ -16,7 +16,7 @@ the silver table records the last bronze snapshot it has read (the property
 'edp.bronze-snapshot-id') and the next run reads what was appended after it.
 No row is read twice, however large the load before it was.
 
-Usage:  spark-submit build_silver.py --source shop [--method batch|cdc|all]
+Usage:  spark-submit build_silver.py --source marketplace [--method batch|cdc|all]
                                      [--tables orders,payments] [--full-refresh]
 """
 

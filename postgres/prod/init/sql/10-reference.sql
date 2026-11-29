@@ -1,167 +1,240 @@
--- Reference data: countries, warehouses, carriers, categories, brands, suppliers.
+-- Reference data: markets, exchange rates, carriers, payment methods and
+-- fulfilment centres. None of it scales with SEED_SCALE.
 --
 -- Also creates the "seed" schema. It holds the working tables the seed's
 -- sessions share, and is dropped again in 99-finish.sql.
 
 CREATE SCHEMA seed;
 
--- Sizes. Everything scales with SEED_SCALE: 1 is the medium-sized retailer
--- with about a million orders a year.
+-- Sizes. Everything scales with SEED_SCALE: 1 is the marketplace with about a
+-- million checkouts a year. checks.sql repeats the minimums.
 CREATE UNLOGGED TABLE seed.params AS
 SELECT
   s AS scale,
-  GREATEST(2000, ROUND(1000000 * s))::INT AS n_orders,
-  GREATEST(1000, ROUND(300000 * s))::INT AS n_customers,
-  GREATEST(200, ROUND(8000 * s))::INT AS n_products,
-  LEAST(400, GREATEST(20, ROUND(400 * s)))::INT AS n_brands,
-  LEAST(250, GREATEST(10, ROUND(250 * s)))::INT AS n_suppliers,
-  GREATEST(20, ROUND(150 * s))::INT AS n_promotions,
-  DATE_TRUNC('day', NOW()) AS today,
-  NOW() AS seeded_at
+  GREATEST(5000, ROUND(1000000 * s))::INT AS n_checkouts,
+  GREATEST(5000, ROUND(400000 * s))::INT / 100 * 100 AS n_users,
+  GREATEST(120, ROUND(6000 * s))::INT AS n_shops,
+  GREATEST(3000, ROUND(180000 * s))::INT AS n_products,
+  DATE_TRUNC('second', NOW()) AS seeded_at,
+  -- The seeded year starts 365 days before the earliest local midnight.
+  DATE_TRUNC('day', NOW() AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'Asia/Manila' - INTERVAL '365 days' AS year_start
 FROM (SELECT :scale::NUMERIC AS s) AS p;
 
--- weight: share of customers, in percent. warehouse_id: the fulfilment centre
--- that serves the country.
-CREATE UNLOGGED TABLE seed.countries (
-  country_code TEXT, name TEXT, region TEXT, tax_rate NUMERIC,
-  weight INT, warehouse_id INT, dial TEXT, cities TEXT[]
+-- Pseudo-random numbers that depend only on an id, for decisions that several
+-- sessions have to agree on without sharing a table. Both are inlined.
+CREATE FUNCTION seed.h(BIGINT) RETURNS FLOAT8 LANGUAGE sql IMMUTABLE AS
+$$ SELECT (HASHINT8($1)::BIGINT + 2147483648) / 4294967296.0 $$;
+CREATE FUNCTION seed.h(BIGINT, INT) RETURNS FLOAT8 LANGUAGE sql IMMUTABLE AS
+$$ SELECT (HASHINT8($1 * 1000003 + $2)::BIGINT + 2147483648) / 4294967296.0 $$;
+
+-- A price as it would be written in the market: to the nearest 500 rupiah or
+-- 1,000 dong (coarser for large amounts), whole baht and pesos, and ringgit
+-- and Singapore dollars ending in .90 or .00.
+CREATE FUNCTION seed.price_point(FLOAT8, TEXT) RETURNS NUMERIC LANGUAGE sql IMMUTABLE AS $$
+SELECT (CASE $2
+  WHEN 'IDR' THEN CASE WHEN $1 < 100000 THEN GREATEST(500, ROUND($1 / 500) * 500)
+                       WHEN $1 < 1000000 THEN ROUND($1 / 1000) * 1000 ELSE ROUND($1 / 5000) * 5000 END
+  WHEN 'VND' THEN CASE WHEN $1 < 1000000 THEN GREATEST(1000, ROUND($1 / 1000) * 1000) ELSE ROUND($1 / 10000) * 10000 END
+  WHEN 'THB' THEN GREATEST(5, ROUND($1))
+  WHEN 'PHP' THEN GREATEST(5, ROUND($1))
+  ELSE CASE WHEN $1 < 60 THEN FLOOR($1) + 0.9 ELSE ROUND($1) END
+END)::NUMERIC(14, 2) $$;
+
+-- A fee, voucher value or click cost: a round amount in the market's money.
+CREATE FUNCTION seed.round_to(FLOAT8, NUMERIC) RETURNS NUMERIC LANGUAGE sql IMMUTABLE AS
+$$ SELECT (GREATEST(1, ROUND($1::NUMERIC / $2)) * $2)::NUMERIC(14, 2) $$;
+
+-- Where in the day something happens, as a fraction of the day, from a uniform
+-- number: little at night, a fifth in the morning, most in the evening with
+-- the peak between 20:00 and 22:00.
+CREATE FUNCTION seed.time_of_day(FLOAT8) RETURNS FLOAT8 LANGUAGE sql IMMUTABLE AS $$
+SELECT CASE WHEN $1 < 0.05 THEN $1 / 0.05 * 0.29
+            WHEN $1 < 0.25 THEN 0.29 + ($1 - 0.05) / 0.20 * 0.21
+            WHEN $1 < 0.55 THEN 0.50 + ($1 - 0.25) / 0.30 * 0.25
+            WHEN $1 < 0.75 THEN 0.75 + ($1 - 0.55) / 0.20 * 0.083
+            WHEN $1 < 0.94 THEN 0.833 + ($1 - 0.75) / 0.19 * 0.084
+            ELSE 0.917 + ($1 - 0.94) / 0.06 * 0.083 END $$;
+-- On a double day the sale opens at midnight, and a sixth of the day's orders
+-- arrive in its first two hours.
+CREATE FUNCTION seed.time_of_sale_day(FLOAT8) RETURNS FLOAT8 LANGUAGE sql IMMUTABLE AS $$
+SELECT CASE WHEN $1 < 0.16 THEN $1 / 0.16 * 0.083
+            WHEN $1 < 0.20 THEN 0.083 + ($1 - 0.16) / 0.04 * 0.21
+            WHEN $1 < 0.36 THEN 0.29 + ($1 - 0.20) / 0.16 * 0.21
+            WHEN $1 < 0.60 THEN 0.50 + ($1 - 0.36) / 0.24 * 0.25
+            WHEN $1 < 0.93 THEN 0.75 + ($1 - 0.60) / 0.33 * 0.167
+            ELSE 0.917 + ($1 - 0.93) / 0.07 * 0.083 END $$;
+
+-- The city of an address, from its id alone, so that the session that writes
+-- addresses and the one that writes parcel scans agree. Large cities come first
+-- in a market's list and are drawn more often.
+CREATE FUNCTION seed.city_of(BIGINT, TEXT[]) RETURNS TEXT LANGUAGE sql IMMUTABLE AS
+$$ SELECT $2[1 + FLOOR(POWER(seed.h($1, 3), 2) * CARDINALITY($2))::INT] $$;
+
+-- ---------------------------------------------------------------- markets
+-- share: percent of users and orders. usd_rate: US dollars per unit of money.
+-- price_level: how prices compare with the regional average. cod_share: share
+-- of orders paid in cash on delivery. confirm_days: days after delivery before
+-- an order completes by itself. basket: how readily buyers add a second item.
+-- ship_usd: a standard parcel's delivery charge. unit: the smallest round amount.
+CREATE UNLOGGED TABLE seed.markets (
+  market_code TEXT, name TEXT, currency_code TEXT, timezone TEXT, vat_rate NUMERIC, launched_on DATE,
+  share INT, usd_rate FLOAT8, price_level FLOAT8, cod_share FLOAT8, cod_refusal FLOAT8, confirm_days INT,
+  basket FLOAT8, ios_share FLOAT8, ship_usd FLOAT8, unit NUMERIC, dial TEXT, postal_digits INT,
+  cities TEXT[], districts TEXT[], streets TEXT[]
 );
-INSERT INTO seed.countries VALUES
-  ('US', 'United States', 'AMER', 0.0700, 27, 1, '+1', ARRAY['New York', 'Chicago', 'Austin', 'Seattle', 'Denver']),
-  ('CA', 'Canada', 'AMER', 0.0500, 5, 1, '+1', ARRAY['Toronto', 'Vancouver', 'Montreal']),
-  ('MX', 'Mexico', 'AMER', 0.1600, 2, 1, '+52', ARRAY['Mexico City', 'Guadalajara', 'Monterrey']),
-  ('BR', 'Brazil', 'AMER', 0.1700, 2, 1, '+55', ARRAY['Sao Paulo', 'Rio de Janeiro', 'Curitiba']),
-  ('GB', 'United Kingdom', 'EMEA', 0.2000, 11, 3, '+44', ARRAY['London', 'Manchester', 'Bristol', 'Leeds']),
-  ('IE', 'Ireland', 'EMEA', 0.2300, 1, 3, '+353', ARRAY['Dublin', 'Cork', 'Galway']),
-  ('DE', 'Germany', 'EMEA', 0.1900, 9, 2, '+49', ARRAY['Berlin', 'Munich', 'Hamburg', 'Cologne']),
-  ('FR', 'France', 'EMEA', 0.2000, 7, 2, '+33', ARRAY['Paris', 'Lyon', 'Marseille']),
-  ('NL', 'Netherlands', 'EMEA', 0.2100, 3, 2, '+31', ARRAY['Amsterdam', 'Rotterdam', 'Utrecht']),
-  ('ES', 'Spain', 'EMEA', 0.2100, 3, 2, '+34', ARRAY['Madrid', 'Barcelona', 'Valencia']),
-  ('IT', 'Italy', 'EMEA', 0.2200, 3, 2, '+39', ARRAY['Milan', 'Rome', 'Turin']),
-  ('SE', 'Sweden', 'EMEA', 0.2500, 2, 2, '+46', ARRAY['Stockholm', 'Gothenburg', 'Malmo']),
-  ('PL', 'Poland', 'EMEA', 0.2300, 2, 2, '+48', ARRAY['Warsaw', 'Krakow', 'Gdansk']),
-  ('CH', 'Switzerland', 'EMEA', 0.0810, 1, 2, '+41', ARRAY['Zurich', 'Geneva', 'Basel']),
-  ('AE', 'United Arab Emirates', 'EMEA', 0.0500, 1, 2, '+971', ARRAY['Dubai', 'Abu Dhabi', 'Sharjah']),
-  ('ZA', 'South Africa', 'EMEA', 0.1500, 1, 2, '+27', ARRAY['Cape Town', 'Johannesburg', 'Durban']),
-  ('VN', 'Vietnam', 'APAC', 0.1000, 4, 4, '+84', ARRAY['Ho Chi Minh City', 'Hanoi', 'Da Nang']),
-  ('SG', 'Singapore', 'APAC', 0.0900, 2, 4, '+65', ARRAY['Singapore']),
-  ('JP', 'Japan', 'APAC', 0.1000, 4, 4, '+81', ARRAY['Tokyo', 'Osaka', 'Fukuoka']),
-  ('AU', 'Australia', 'APAC', 0.1000, 3, 4, '+61', ARRAY['Sydney', 'Melbourne', 'Brisbane']),
-  ('KR', 'South Korea', 'APAC', 0.1000, 2, 4, '+82', ARRAY['Seoul', 'Busan', 'Incheon']),
-  ('IN', 'India', 'APAC', 0.1800, 2, 4, '+91', ARRAY['Mumbai', 'Bengaluru', 'Delhi']),
-  ('TH', 'Thailand', 'APAC', 0.0700, 1, 4, '+66', ARRAY['Bangkok', 'Chiang Mai', 'Phuket']),
-  ('MY', 'Malaysia', 'APAC', 0.0800, 1, 4, '+60', ARRAY['Kuala Lumpur', 'Penang', 'Johor Bahru']),
-  ('NZ', 'New Zealand', 'APAC', 0.1500, 1, 4, '+64', ARRAY['Auckland', 'Wellington', 'Christchurch']);
+INSERT INTO seed.markets VALUES
+  ('ID', 'Indonesia', 'IDR', 'Asia/Jakarta', 0.11, '2015-12-01', 34, 0.0000625, 0.78, 0.35, 0.075, 2, 1.10, 0.10, 0.75, 500, '+62 8', 5,
+   ARRAY['Jakarta', 'Surabaya', 'Bandung', 'Bekasi', 'Medan', 'Tangerang', 'Depok', 'Semarang', 'Makassar', 'Palembang', 'Bogor', 'Yogyakarta', 'Malang', 'Denpasar', 'Batam', 'Pekanbaru', 'Balikpapan'],
+   ARRAY['Sukamaju', 'Mekarsari', 'Sukajadi', 'Sidomulyo', 'Sumberejo', 'Karanganyar', 'Mekarjaya', 'Sukamulya', 'Tanjung', 'Kebon Jeruk'],
+   ARRAY['Jl. Merdeka', 'Jl. Sudirman', 'Jl. Diponegoro', 'Jl. Ahmad Yani', 'Jl. Gatot Subroto', 'Jl. Pahlawan', 'Jl. Kartini', 'Jl. Imam Bonjol', 'Jl. Veteran', 'Jl. Melati']),
+  ('VN', 'Vietnam', 'VND', 'Asia/Ho_Chi_Minh', 0.10, '2016-08-08', 20, 0.0000400, 0.70, 0.55, 0.085, 3, 1.15, 0.22, 0.85, 1000, '+84 9', 6,
+   ARRAY['Ho Chi Minh City', 'Hanoi', 'Da Nang', 'Hai Phong', 'Can Tho', 'Bien Hoa', 'Thu Dau Mot', 'Nha Trang', 'Hue', 'Vung Tau', 'Buon Ma Thuot', 'Vinh', 'Quy Nhon'],
+   ARRAY['Phuong 1', 'Phuong 2', 'Phuong 3', 'Phuong 5', 'Phuong 7', 'Phuong 10', 'Phuong 12', 'Phuong Tan Phu', 'Phuong An Phu', 'Phuong Hoa Binh'],
+   ARRAY['Nguyen Hue', 'Le Loi', 'Tran Hung Dao', 'Hai Ba Trung', 'Nguyen Trai', 'Le Duan', 'Pham Van Dong', 'Vo Van Kiet', 'Ly Thuong Kiet', 'Dien Bien Phu']),
+  ('TH', 'Thailand', 'THB', 'Asia/Bangkok', 0.07, '2015-08-01', 15, 0.0285, 1.00, 0.40, 0.065, 3, 1.00, 0.28, 1.10, 1, '+66 8', 5,
+   ARRAY['Bangkok', 'Nonthaburi', 'Samut Prakan', 'Chiang Mai', 'Chon Buri', 'Nakhon Ratchasima', 'Pathum Thani', 'Khon Kaen', 'Hat Yai', 'Udon Thani', 'Phuket', 'Rayong'],
+   ARRAY['Nai Mueang', 'Ban Mai', 'Nong Bua', 'Bang Khen', 'Tha Sai', 'Ban Klang', 'Nong Prue', 'Bang Phut', 'Suthep', 'Talat'],
+   ARRAY['Sukhumvit Rd', 'Phahonyothin Rd', 'Ratchadaphisek Rd', 'Rama IV Rd', 'Lat Phrao Rd', 'Phetkasem Rd', 'Mittraphap Rd', 'Charoen Krung Rd', 'Vibhavadi Rangsit Rd', 'Srinagarindra Rd']),
+  ('PH', 'Philippines', 'PHP', 'Asia/Manila', 0.12, '2015-11-01', 14, 0.0172, 0.82, 0.60, 0.095, 3, 1.05, 0.14, 1.20, 1, '+63 9', 4,
+   ARRAY['Quezon City', 'Manila', 'Davao City', 'Caloocan', 'Cebu City', 'Taguig', 'Pasig', 'Antipolo', 'Makati', 'Cagayan de Oro', 'Bacoor', 'Zamboanga City', 'Iloilo City', 'Paranaque'],
+   ARRAY['Barangay Poblacion', 'Barangay San Isidro', 'Barangay San Jose', 'Barangay Santo Nino', 'Barangay San Antonio', 'Barangay Santa Cruz', 'Barangay San Roque', 'Barangay Bagong Silang', 'Barangay Maligaya', 'Barangay San Vicente'],
+   ARRAY['Rizal St', 'Mabini St', 'Bonifacio St', 'Quezon Ave', 'Luna St', 'Del Pilar St', 'Burgos St', 'Aguinaldo Hwy', 'Magsaysay Blvd', 'Roxas Blvd']),
+  ('MY', 'Malaysia', 'MYR', 'Asia/Kuala_Lumpur', 0.10, '2015-06-15', 11, 0.2250, 1.15, 0.20, 0.060, 4, 0.95, 0.30, 1.30, 0.1, '+60 1', 5,
+   ARRAY['Kuala Lumpur', 'Petaling Jaya', 'Shah Alam', 'Johor Bahru', 'George Town', 'Ipoh', 'Subang Jaya', 'Klang', 'Kuching', 'Kota Kinabalu', 'Melaka', 'Seremban'],
+   ARRAY['Taman Desa', 'Taman Melati', 'Taman Bukit Indah', 'Taman Sri Muda', 'Taman Maluri', 'Taman Tun Dr Ismail', 'Taman Connaught', 'Taman Sentosa', 'Taman Perling', 'Taman Universiti'],
+   ARRAY['Jalan Ampang', 'Jalan Tun Razak', 'Jalan Sultan Ismail', 'Jalan Bukit Bintang', 'Jalan Merdeka', 'Jalan Besar', 'Jalan Kuching', 'Jalan Ipoh', 'Jalan Pudu', 'Jalan Gasing']),
+  ('SG', 'Singapore', 'SGD', 'Asia/Singapore', 0.09, '2015-06-01', 6, 0.7450, 1.70, 0.03, 0.060, 4, 0.90, 0.48, 1.60, 0.1, '+65 9', 6,
+   ARRAY['Singapore'],
+   ARRAY['Tampines', 'Jurong West', 'Woodlands', 'Bedok', 'Sengkang', 'Hougang', 'Yishun', 'Ang Mo Kio', 'Punggol', 'Bukit Batok', 'Toa Payoh', 'Clementi'],
+   ARRAY['Tampines Street 21', 'Jurong West Avenue 1', 'Woodlands Drive 14', 'Bedok North Road', 'Sengkang East Way', 'Hougang Avenue 8', 'Yishun Ring Road', 'Ang Mo Kio Avenue 3', 'Punggol Field', 'Bukit Batok Street 31']);
 
-INSERT INTO countries (country_code, name, region, tax_rate)
-SELECT country_code, name, region, tax_rate FROM seed.countries ORDER BY country_code;
+INSERT INTO markets (market_code, name, currency_code, timezone, vat_rate, launched_on)
+SELECT market_code, name, currency_code, timezone, vat_rate, launched_on FROM seed.markets ORDER BY market_code;
 
--- One array element per percent of weight, so that slots[1 + floor(random() * 100)]
--- draws a country with the right probability.
-CREATE UNLOGGED TABLE seed.picks AS
-SELECT ARRAY_AGG(country_code ORDER BY country_code) AS country_slots
-FROM seed.countries CROSS JOIN LATERAL GENERATE_SERIES(1, weight);
+-- User ids are handed out in sign-up order and markets take turns: of every
+-- hundred consecutive ids, as many belong to a market as its share. slots lists
+-- a market's positions in the hundred, so a user of a given market that exists
+-- by a given day can be drawn without a join.
+CREATE UNLOGGED TABLE seed.user_slots AS
+SELECT (ROW_NUMBER() OVER (ORDER BY (j - 0.5) / m.share, m.market_code))::INT AS slot, m.market_code
+FROM seed.markets AS m CROSS JOIN LATERAL GENERATE_SERIES(1, m.share) AS j;
+ALTER TABLE seed.markets ADD COLUMN slots INT[];
+UPDATE seed.markets AS m SET slots = (SELECT ARRAY_AGG(s.slot ORDER BY s.slot) FROM seed.user_slots AS s WHERE s.market_code = m.market_code);
 
-INSERT INTO warehouses (warehouse_id, code, name, city, country_code) VALUES
-  (1, 'WH-AMER', 'Columbus fulfilment centre', 'Columbus', 'US'),
-  (2, 'WH-EU', 'Rotterdam fulfilment centre', 'Rotterdam', 'NL'),
-  (3, 'WH-UK', 'Birmingham fulfilment centre', 'Birmingham', 'GB'),
-  (4, 'WH-APAC', 'Singapore fulfilment centre', 'Singapore', 'SG');
-
--- Carriers 1 to 6 each serve one region; 7 and 8 deliver everywhere.
-INSERT INTO carriers (carrier_id, name, service_level, delivery_days) VALUES
-  (1, 'Kestrel Parcel', 'standard', 4),
-  (2, 'Great Lakes Courier', 'standard', 5),
-  (3, 'EuroDash', 'standard', 4),
-  (4, 'Albion Post', 'standard', 3),
-  (5, 'Pacific Rim Logistics', 'standard', 5),
-  (6, 'Lion City Couriers', 'standard', 4),
-  (7, 'SwiftWing Express', 'express', 2),
-  (8, 'SlowBoat Economy', 'economy', 8);
-
--- Twelve departments of twelve categories each. An item is
--- 'category name:noun used in product names'. price_mid is the typical list
--- price in the department, cost_ratio the typical cost as a share of price.
-CREATE UNLOGGED TABLE seed.departments (dept_no INT, name TEXT, price_mid NUMERIC, cost_ratio NUMERIC, items TEXT[]);
-INSERT INTO seed.departments VALUES
-  (1, 'Electronics', 95, 0.72, ARRAY['Headphones:Headphones', 'Smartphones:Smartphone', 'Laptops:Laptop', 'Tablets:Tablet',
-      'Cameras:Camera', 'Smartwatches:Smartwatch', 'Speakers:Speaker', 'Monitors:Monitor', 'Keyboards:Keyboard',
-      'Chargers:Charger', 'Routers:Router', 'Televisions:Television']),
-  (2, 'Home and Kitchen', 34, 0.55, ARRAY['Blenders:Blender', 'Coffee Makers:Coffee Maker', 'Cookware:Cookware Set',
-      'Knife Sets:Knife Set', 'Vacuum Cleaners:Vacuum Cleaner', 'Air Fryers:Air Fryer', 'Bedding:Bedding Set', 'Lamps:Lamp',
-      'Storage Boxes:Storage Box', 'Dinnerware:Dinnerware Set', 'Toasters:Toaster', 'Kettles:Kettle']),
-  (3, 'Fashion', 30, 0.42, ARRAY['T-Shirts:T-Shirt', 'Jeans:Jeans', 'Jackets:Jacket', 'Dresses:Dress', 'Sneakers:Sneakers',
-      'Boots:Boots', 'Sweaters:Sweater', 'Backpacks:Backpack', 'Hats:Hat', 'Scarves:Scarf', 'Belts:Belt',
-      'Sunglasses:Sunglasses']),
-  (4, 'Beauty', 17, 0.38, ARRAY['Moisturisers:Moisturiser', 'Shampoos:Shampoo', 'Perfumes:Perfume', 'Lipsticks:Lipstick',
-      'Face Masks:Face Mask', 'Sunscreens:Sunscreen', 'Hair Dryers:Hair Dryer', 'Serums:Serum', 'Nail Polishes:Nail Polish',
-      'Razors:Razor', 'Body Lotions:Body Lotion', 'Cleansers:Cleanser']),
-  (5, 'Sports and Outdoors', 38, 0.55, ARRAY['Yoga Mats:Yoga Mat', 'Dumbbells:Dumbbell Set', 'Running Shoes:Running Shoes',
-      'Tents:Tent', 'Sleeping Bags:Sleeping Bag', 'Bicycles:Bicycle', 'Helmets:Helmet', 'Water Bottles:Water Bottle',
-      'Fitness Trackers:Fitness Tracker', 'Hiking Poles:Hiking Poles', 'Footballs:Football', 'Tennis Rackets:Tennis Racket']),
-  (6, 'Books', 13, 0.60, ARRAY['Novels:Novel', 'Cookbooks:Cookbook', 'Biographies:Biography', 'Children''s Books:Picture Book',
-      'Travel Guides:Travel Guide', 'Textbooks:Textbook', 'Comics:Comic Collection', 'Notebooks:Notebook', 'Art Books:Art Book',
-      'Science Books:Science Book', 'History Books:History Book', 'Poetry Collections:Poetry Collection']),
-  (7, 'Toys and Games', 20, 0.50, ARRAY['Board Games:Board Game', 'Puzzles:Puzzle', 'Building Sets:Building Set', 'Dolls:Doll',
-      'Remote Control Cars:Remote Control Car', 'Plush Toys:Plush Toy', 'Card Games:Card Game',
-      'Educational Toys:Learning Kit', 'Action Figures:Action Figure', 'Kites:Kite', 'Play Tents:Play Tent',
-      'Model Kits:Model Kit']),
-  (8, 'Grocery', 9, 0.68, ARRAY['Coffee Beans:Coffee Beans', 'Teas:Tea', 'Olive Oils:Olive Oil', 'Chocolates:Chocolate Box',
-      'Pasta:Pasta', 'Spices:Spice Mix', 'Snack Bars:Snack Bars', 'Honey:Honey', 'Breakfast Cereals:Cereal',
-      'Nut Butters:Nut Butter', 'Sauces:Sauce', 'Dried Fruit:Dried Fruit']),
-  (9, 'Garden and DIY', 32, 0.58, ARRAY['Drills:Drill', 'Garden Hoses:Garden Hose', 'Planters:Planter', 'Lawn Mowers:Lawn Mower',
-      'Tool Sets:Tool Set', 'Paint Brushes:Paint Brush Set', 'Ladders:Ladder', 'Outdoor Lights:Outdoor Light',
-      'Seeds:Seed Pack', 'Wheelbarrows:Wheelbarrow', 'Work Gloves:Work Gloves', 'Barbecues:Barbecue']),
-  (10, 'Pets', 18, 0.60, ARRAY['Dog Food:Dog Food', 'Cat Food:Cat Food', 'Pet Beds:Pet Bed', 'Leashes:Leash',
-      'Scratching Posts:Scratching Post', 'Aquariums:Aquarium', 'Pet Toys:Pet Toy', 'Litter Boxes:Litter Box',
-      'Bird Feeders:Bird Feeder', 'Pet Carriers:Pet Carrier', 'Grooming Kits:Grooming Kit', 'Pet Bowls:Pet Bowl']),
-  (11, 'Office', 38, 0.60, ARRAY['Desk Chairs:Desk Chair', 'Standing Desks:Standing Desk', 'Printers:Printer', 'Pens:Pen Set',
-      'Planners:Planner', 'Desk Lamps:Desk Lamp', 'Filing Cabinets:Filing Cabinet', 'Whiteboards:Whiteboard',
-      'Staplers:Stapler', 'Paper Shredders:Paper Shredder', 'Monitor Stands:Monitor Stand', 'Envelopes:Envelope Pack']),
-  (12, 'Baby', 34, 0.58, ARRAY['Strollers:Stroller', 'Car Seats:Car Seat', 'Baby Monitors:Baby Monitor', 'Diapers:Diaper Pack',
-      'Baby Bottles:Baby Bottle', 'Cribs:Crib', 'High Chairs:High Chair', 'Baby Carriers:Baby Carrier',
-      'Pacifiers:Pacifier Set', 'Changing Mats:Changing Mat', 'Baby Blankets:Baby Blanket', 'Teethers:Teether']);
-
--- Departments get ids 1 to 12, their categories 13 to 156.
-CREATE UNLOGGED TABLE seed.leaf_categories AS
-SELECT 12 + (d.dept_no - 1) * 12 + i.ord::INT AS category_id, d.dept_no,
-       SPLIT_PART(i.item, ':', 1) AS name, SPLIT_PART(i.item, ':', 2) AS noun,
-       d.price_mid, d.cost_ratio
-FROM seed.departments AS d CROSS JOIN LATERAL UNNEST(d.items) WITH ORDINALITY AS i(item, ord);
-
-INSERT INTO categories (category_id, parent_category_id, name)
-SELECT dept_no, NULL, name FROM seed.departments ORDER BY dept_no;
-INSERT INTO categories (category_id, parent_category_id, name)
-SELECT category_id, dept_no, name FROM seed.leaf_categories ORDER BY category_id;
-
--- Invented names: twenty beginnings times twenty endings.
-INSERT INTO brands (brand_id, name)
-SELECT n,
-       (ARRAY['Nor', 'Vel', 'Kav', 'Lum', 'Ard', 'Zen', 'Tor', 'Mir', 'Sol', 'Bex',
-              'Cal', 'Drav', 'Elm', 'Fen', 'Gal', 'Hal', 'Jun', 'Kor', 'Lys', 'Orn'])[1 + (n - 1) % 20]
-    || (ARRAY['ora', 'ix', 'ent', 'ico', 'ara', 'um', 'eo', 'yn', 'is', 'ex',
-              'ova', 'ane', 'io', 'ux', 'ern', 'ada', 'ith', 'on', 'ely', 'ar'])[1 + ((n - 1) / 20) % 20]
-FROM seed.params AS p, GENERATE_SERIES(1, p.n_brands) AS n;
-
-INSERT INTO suppliers (supplier_id, name, contact_email, country_code, lead_time_days, payment_terms_days, is_active, created_at, updated_at)
-SELECT n,
-       first_word || ' ' || second_word || ' Ltd',
-       'orders@' || LOWER(REPLACE(first_word, ' ', '')) || '-' || LOWER(second_word) || '.example.com',
-       country_code,
-       CASE WHEN country_code IN ('US', 'DE', 'GB', 'NL', 'FR') THEN 5 + FLOOR(u1 * 10)::INT ELSE 12 + FLOOR(u1 * 24)::INT END,
-       (ARRAY[15, 30, 30, 45, 60])[1 + FLOOR(u2 * 5)::INT],
-       u3 > 0.04,
-       created_at, created_at
+-- A rate for every currency and day of the seeded year: a small random walk
+-- around the usual level.
+INSERT INTO exchange_rates (currency_code, rate_date, usd_rate)
+SELECT currency_code, rate_date, (usd_rate * EXP(walk - AVG(walk) OVER (PARTITION BY currency_code)))::NUMERIC(18, 10)
 FROM (
-  SELECT n,
-         (ARRAY['Harbor', 'Summit', 'Pioneer', 'Atlas', 'Evergreen', 'Blue Ridge', 'Ironwood', 'Golden Gate', 'Redwood',
-                'Silverline', 'Crescent', 'Liberty', 'Meridian', 'Cascade', 'Pinnacle', 'Horizon', 'Keystone', 'Lakeshore',
-                'Monarch', 'Oakfield', 'Riverbend', 'Stonebridge', 'Trident', 'Westgate', 'Brightwater'])[1 + (n - 1) % 25] AS first_word,
-         (ARRAY['Trading', 'Supply', 'Wholesale', 'Distribution', 'Imports', 'Manufacturing', 'Goods', 'Sourcing',
-                'Partners', 'Industries'])[1 + ((n - 1) / 25) % 10] AS second_word,
-         k.country_slots[1 + FLOOR(RANDOM() * 100)::INT] AS country_code,
-         RANDOM() AS u1, RANDOM() AS u2, RANDOM() AS u3,
-         p.today - INTERVAL '365 days' - RANDOM() * INTERVAL '1500 days' AS created_at
-  FROM seed.params AS p, seed.picks AS k, GENERATE_SERIES(1, p.n_suppliers) AS n
-) AS s
-ORDER BY n;
+  SELECT m.currency_code, m.usd_rate, (p.year_start AT TIME ZONE m.timezone)::DATE + g AS rate_date,
+         SUM(RANDOM_NORMAL(0, 0.0025)) OVER (PARTITION BY m.currency_code ORDER BY g) AS walk
+  FROM seed.markets AS m CROSS JOIN seed.params AS p CROSS JOIN GENERATE_SERIES(0, 366) AS g
+) AS w
+ORDER BY currency_code, rate_date;
+
+-- ----------------------------------------------------- delivery services
+-- weight: how often buyers choose the service, among those of its kind.
+CREATE UNLOGGED TABLE seed.channels (
+  logistics_channel_id INT GENERATED ALWAYS AS IDENTITY, market_code TEXT, carrier_name TEXT, service_level TEXT,
+  supports_cod BOOLEAN, is_platform_owned BOOLEAN, min_days INT, max_days INT, weight INT
+);
+INSERT INTO seed.channels (market_code, carrier_name, service_level, supports_cod, is_platform_owned, min_days, max_days, weight) VALUES
+  ('ID', 'MPX Express', 'standard', TRUE, TRUE, 2, 5, 30), ('ID', 'J&T Express', 'standard', TRUE, FALSE, 2, 5, 22),
+  ('ID', 'JNE', 'standard', TRUE, FALSE, 2, 6, 10), ('ID', 'SiCepat', 'standard', TRUE, FALSE, 2, 5, 10),
+  ('ID', 'AnterAja', 'economy', TRUE, FALSE, 3, 8, 9), ('ID', 'Ninja Xpress', 'economy', TRUE, FALSE, 3, 8, 6),
+  ('ID', 'JNE YES', 'express', FALSE, FALSE, 1, 2, 7), ('ID', 'GoSend', 'same_day', FALSE, FALSE, 0, 1, 4),
+  ('ID', 'GrabExpress', 'same_day', FALSE, FALSE, 0, 1, 2), ('ID', 'MPX Global', 'cross_border', TRUE, TRUE, 7, 16, 100),
+  ('VN', 'MPX Express', 'standard', TRUE, TRUE, 2, 4, 32), ('VN', 'Giao Hang Nhanh', 'standard', TRUE, FALSE, 2, 4, 18),
+  ('VN', 'Giao Hang Tiet Kiem', 'economy', TRUE, FALSE, 3, 6, 16), ('VN', 'Viettel Post', 'standard', TRUE, FALSE, 2, 5, 12),
+  ('VN', 'J&T Express', 'standard', TRUE, FALSE, 2, 4, 10), ('VN', 'Vietnam Post', 'economy', TRUE, FALSE, 3, 7, 4),
+  ('VN', 'Ninja Van', 'express', TRUE, FALSE, 1, 2, 4), ('VN', 'Ahamove', 'same_day', FALSE, FALSE, 0, 1, 4),
+  ('VN', 'MPX Global', 'cross_border', TRUE, TRUE, 6, 14, 100),
+  ('TH', 'MPX Express', 'standard', TRUE, TRUE, 1, 3, 34), ('TH', 'Flash Express', 'standard', TRUE, FALSE, 1, 3, 22),
+  ('TH', 'Kerry Express', 'standard', TRUE, FALSE, 1, 3, 14), ('TH', 'J&T Express', 'standard', TRUE, FALSE, 1, 3, 12),
+  ('TH', 'Thailand Post', 'economy', TRUE, FALSE, 2, 5, 8), ('TH', 'Best Express', 'economy', TRUE, FALSE, 2, 5, 4),
+  ('TH', 'Thailand Post EMS', 'express', FALSE, FALSE, 1, 2, 3), ('TH', 'Lalamove', 'same_day', FALSE, FALSE, 0, 1, 3),
+  ('TH', 'MPX Global', 'cross_border', TRUE, TRUE, 6, 12, 100),
+  ('PH', 'MPX Express', 'standard', TRUE, TRUE, 3, 7, 34), ('PH', 'J&T Express', 'standard', TRUE, FALSE, 3, 7, 26),
+  ('PH', 'Flash Express', 'standard', TRUE, FALSE, 3, 7, 14), ('PH', 'LBC Express', 'express', TRUE, FALSE, 2, 4, 6),
+  ('PH', 'Ninja Van', 'standard', TRUE, FALSE, 3, 8, 8), ('PH', 'XDE Logistics', 'economy', TRUE, FALSE, 4, 10, 8),
+  ('PH', 'GrabExpress', 'same_day', FALSE, FALSE, 0, 1, 2), ('PH', 'Lalamove', 'same_day', FALSE, FALSE, 0, 1, 2),
+  ('PH', 'MPX Global', 'cross_border', TRUE, TRUE, 8, 18, 100),
+  ('MY', 'MPX Express', 'standard', TRUE, TRUE, 2, 4, 32), ('MY', 'J&T Express', 'standard', TRUE, FALSE, 2, 4, 24),
+  ('MY', 'Pos Laju', 'standard', TRUE, FALSE, 2, 5, 12), ('MY', 'Ninja Van', 'standard', TRUE, FALSE, 2, 5, 10),
+  ('MY', 'City-Link Express', 'economy', FALSE, FALSE, 3, 6, 6), ('MY', 'GDEX', 'economy', FALSE, FALSE, 3, 6, 5),
+  ('MY', 'DHL eCommerce', 'express', TRUE, FALSE, 1, 3, 7), ('MY', 'Lalamove', 'same_day', FALSE, FALSE, 0, 1, 4),
+  ('MY', 'MPX Global', 'cross_border', TRUE, TRUE, 6, 13, 100),
+  ('SG', 'MPX Express', 'standard', TRUE, TRUE, 1, 3, 34), ('SG', 'Ninja Van', 'standard', TRUE, FALSE, 1, 3, 24),
+  ('SG', 'J&T Express', 'standard', TRUE, FALSE, 1, 3, 16), ('SG', 'SingPost', 'economy', FALSE, FALSE, 2, 5, 8),
+  ('SG', 'Qxpress', 'economy', FALSE, FALSE, 2, 4, 6), ('SG', 'uParcel', 'same_day', FALSE, FALSE, 0, 1, 6),
+  ('SG', 'GrabExpress', 'same_day', FALSE, FALSE, 0, 1, 6), ('SG', 'MPX Global', 'cross_border', TRUE, TRUE, 5, 10, 100);
+
+INSERT INTO logistics_channels (logistics_channel_id, market_code, carrier_name, service_level, supports_cod, is_platform_owned, min_days, max_days)
+SELECT logistics_channel_id, market_code, carrier_name, service_level, supports_cod, is_platform_owned, min_days, max_days
+FROM seed.channels ORDER BY logistics_channel_id;
+
+-- One row per percent of weight, so that slot floor(random() * 100) draws a
+-- service with the right probability. There is a set for local parcels and one
+-- for local parcels paid on delivery; a cross-border shop always uses the
+-- market's cross-border service.
+CREATE UNLOGGED TABLE seed.channel_slots AS
+SELECT market_code, is_cod, (ROW_NUMBER() OVER (PARTITION BY market_code, is_cod ORDER BY logistics_channel_id, g) - 1)::INT AS slot,
+       COUNT(*) OVER (PARTITION BY market_code, is_cod)::INT AS n_slots,
+       logistics_channel_id, service_level, min_days, max_days
+FROM seed.channels CROSS JOIN (VALUES (FALSE), (TRUE)) AS c(is_cod) CROSS JOIN LATERAL GENERATE_SERIES(1, weight) AS g
+WHERE service_level <> 'cross_border' AND (supports_cod OR NOT is_cod);
+
+-- ------------------------------------------------------- payment methods
+-- weight: percent of prepaid checkouts. timeout_hours: how long an unpaid
+-- order waits before the system cancels it. never_paid: share of checkouts
+-- with the method that are never paid.
+CREATE UNLOGGED TABLE seed.pay_methods (
+  payment_method_id INT GENERATED ALWAYS AS IDENTITY, market_code TEXT, method_type TEXT, name TEXT, fee_rate NUMERIC, weight INT
+);
+INSERT INTO seed.pay_methods (market_code, method_type, name, fee_rate, weight) VALUES
+  ('ID', 'cod', 'Cash on Delivery', 0.0150, 0), ('ID', 'e_wallet', 'GoPay', 0.0200, 22), ('ID', 'e_wallet', 'OVO', 0.0200, 14),
+  ('ID', 'e_wallet', 'DANA', 0.0150, 14), ('ID', 'bank_transfer', 'BCA Virtual Account', 0.0100, 18),
+  ('ID', 'bank_transfer', 'Mandiri Virtual Account', 0.0100, 8), ('ID', 'bank_transfer', 'BRI Virtual Account', 0.0100, 8),
+  ('ID', 'card', 'Credit or Debit Card', 0.0290, 8), ('ID', 'pay_later', 'Kredivo', 0.0300, 5), ('ID', 'pay_later', 'Akulaku', 0.0300, 3),
+  ('VN', 'cod', 'Cash on Delivery', 0.0150, 0), ('VN', 'e_wallet', 'MoMo', 0.0200, 30), ('VN', 'e_wallet', 'ZaloPay', 0.0180, 18),
+  ('VN', 'bank_transfer', 'VNPay QR', 0.0110, 20), ('VN', 'bank_transfer', 'Napas 247 Bank Transfer', 0.0100, 14),
+  ('VN', 'card', 'Credit or Debit Card', 0.0270, 12), ('VN', 'pay_later', 'Fundiin', 0.0350, 3), ('VN', 'pay_later', 'Kredivo', 0.0350, 3),
+  ('TH', 'cod', 'Cash on Delivery', 0.0150, 0), ('TH', 'bank_transfer', 'PromptPay', 0.0080, 32), ('TH', 'e_wallet', 'TrueMoney Wallet', 0.0200, 20),
+  ('TH', 'e_wallet', 'Rabbit LINE Pay', 0.0200, 8), ('TH', 'bank_transfer', 'Mobile Banking', 0.0100, 16),
+  ('TH', 'card', 'Credit or Debit Card', 0.0280, 18), ('TH', 'pay_later', 'Atome', 0.0350, 6),
+  ('PH', 'cod', 'Cash on Delivery', 0.0200, 0), ('PH', 'e_wallet', 'GCash', 0.0200, 46), ('PH', 'e_wallet', 'Maya', 0.0200, 16),
+  ('PH', 'card', 'Credit or Debit Card', 0.0300, 14), ('PH', 'bank_transfer', 'InstaPay Online Banking', 0.0120, 12),
+  ('PH', 'pay_later', 'BillEase', 0.0350, 7), ('PH', 'pay_later', 'Atome', 0.0350, 5),
+  ('MY', 'cod', 'Cash on Delivery', 0.0150, 0), ('MY', 'bank_transfer', 'FPX Online Banking', 0.0100, 30),
+  ('MY', 'e_wallet', 'Touch ''n Go eWallet', 0.0150, 26), ('MY', 'e_wallet', 'GrabPay', 0.0180, 8), ('MY', 'e_wallet', 'Boost', 0.0150, 6),
+  ('MY', 'card', 'Credit or Debit Card', 0.0250, 22), ('MY', 'pay_later', 'Atome', 0.0350, 8),
+  ('SG', 'cod', 'Cash on Delivery', 0.0200, 0), ('SG', 'card', 'Credit or Debit Card', 0.0280, 42), ('SG', 'bank_transfer', 'PayNow', 0.0080, 26),
+  ('SG', 'e_wallet', 'GrabPay', 0.0200, 14), ('SG', 'pay_later', 'Atome', 0.0350, 12), ('SG', 'e_wallet', 'DBS PayLah!', 0.0150, 6);
+
+INSERT INTO payment_methods (payment_method_id, market_code, method_type, name, fee_rate)
+SELECT payment_method_id, market_code, method_type, name, fee_rate FROM seed.pay_methods ORDER BY payment_method_id;
+
+-- Slot 100 is cash on delivery; slots 0 to 99 the prepaid methods by weight.
+CREATE UNLOGGED TABLE seed.pay_slots AS
+SELECT market_code, (ROW_NUMBER() OVER (PARTITION BY market_code ORDER BY payment_method_id, g) - 1)::INT AS slot,
+       payment_method_id, method_type, fee_rate
+FROM seed.pay_methods CROSS JOIN LATERAL GENERATE_SERIES(1, weight) AS g
+UNION ALL
+SELECT market_code, 100, payment_method_id, method_type, fee_rate FROM seed.pay_methods WHERE method_type = 'cod';
+
+-- ---------------------------------------------------- fulfilment centres
+CREATE UNLOGGED TABLE seed.fcs (fulfilment_centre_id INT GENERATED ALWAYS AS IDENTITY, market_code TEXT, code TEXT, name TEXT, city TEXT);
+INSERT INTO seed.fcs (market_code, code, name, city) VALUES
+  ('ID', 'FC-ID-JKT', 'Greater Jakarta fulfilment centre', 'Bekasi'), ('ID', 'FC-ID-SBY', 'Surabaya fulfilment centre', 'Surabaya'),
+  ('ID', 'FC-ID-MDN', 'Medan fulfilment centre', 'Medan'),
+  ('VN', 'FC-VN-HCM', 'Ho Chi Minh City fulfilment centre', 'Ho Chi Minh City'), ('VN', 'FC-VN-HAN', 'Hanoi fulfilment centre', 'Hanoi'),
+  ('TH', 'FC-TH-BKK', 'Bangkok fulfilment centre', 'Samut Prakan'), ('TH', 'FC-TH-CBI', 'Chon Buri fulfilment centre', 'Chon Buri'),
+  ('PH', 'FC-PH-MNL', 'Metro Manila fulfilment centre', 'Taguig'), ('PH', 'FC-PH-CEB', 'Cebu fulfilment centre', 'Cebu City'),
+  ('MY', 'FC-MY-SHA', 'Shah Alam fulfilment centre', 'Shah Alam'), ('MY', 'FC-MY-JHB', 'Johor Bahru fulfilment centre', 'Johor Bahru'),
+  ('SG', 'FC-SG-SIN', 'Singapore fulfilment centre', 'Singapore');
+INSERT INTO fulfilment_centres (fulfilment_centre_id, market_code, code, name, city)
+SELECT fulfilment_centre_id, market_code, code, name, city FROM seed.fcs ORDER BY fulfilment_centre_id;
+
+-- The working tables get statistics as they are built: without them the planner
+-- guesses, and joins of a million rows turn into nested loops.
+ANALYZE seed.markets, seed.user_slots, seed.channels, seed.channel_slots, seed.pay_slots, seed.fcs;

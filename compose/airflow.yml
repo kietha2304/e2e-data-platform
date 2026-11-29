@@ -49,15 +49,15 @@ x-airflow-common: &airflow-common
     # --- What the jobs need (read by Spark jobs, dbt and connector.py) --------
     POLARIS_CATALOG: ${POLARIS_CATALOG}
     POLARIS_CREDENTIAL: ${POLARIS_ENGINE_CLIENT_ID}:${POLARIS_ENGINE_CLIENT_SECRET}
-    SHOP_JDBC_URL: jdbc:postgresql://postgres-prod:5432/${PROD_PG_DB}
-    SHOP_DB_USER: ${INGEST_DB_USER}
-    SHOP_DB_PASSWORD: ${INGEST_DB_PASSWORD}
+    MARKETPLACE_JDBC_URL: jdbc:postgresql://postgres-prod:5432/${PROD_PG_DB}
+    MARKETPLACE_DB_USER: ${INGEST_DB_USER}
+    MARKETPLACE_DB_PASSWORD: ${INGEST_DB_PASSWORD}
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     KAFKA_CONNECT_URL: http://kafka-connect:8083
     # DataHub ingestion (recipes in datahub/recipes)
     DATAHUB_GMS_URL: http://datahub-gms:8080
     POLARIS_READER_CREDENTIAL: ${POLARIS_READER_CLIENT_ID}:${POLARIS_READER_CLIENT_SECRET}
-    SHOP_DB_NAME: ${PROD_PG_DB}
+    MARKETPLACE_DB_NAME: ${PROD_PG_DB}
     # dbt
     DBT_PROFILES_DIR: /opt/platform/dbt
     DBT_SEND_ANONYMOUS_USAGE_STATS: "false"

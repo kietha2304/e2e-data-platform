@@ -10,7 +10,7 @@ adds nothing unless the source changed.
                             known state. Changed rows are appended; rows that
                             disappeared are appended as delete markers.
 
-Usage:  spark-submit ingest_batch.py --source shop [--tables customers,products]
+Usage:  spark-submit ingest_batch.py --source marketplace [--tables customers,products]
 """
 
 from __future__ import annotations

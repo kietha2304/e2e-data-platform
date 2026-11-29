@@ -81,6 +81,9 @@ services:
       POLARIS_ENGINE_CLIENT_SECRET: ${POLARIS_ENGINE_CLIENT_SECRET}
       POLARIS_READER_CLIENT_ID: ${POLARIS_READER_CLIENT_ID}
       POLARIS_READER_CLIENT_SECRET: ${POLARIS_READER_CLIENT_SECRET}
+      # Empty until the serving engine is set up in .env; its account is then skipped.
+      POLARIS_SERVING_CLIENT_ID: ${POLARIS_SERVING_CLIENT_ID:-}
+      POLARIS_SERVING_CLIENT_SECRET: ${POLARIS_SERVING_CLIENT_SECRET:-}
       LAKEHOUSE_BUCKET: ${LAKEHOUSE_BUCKET}
       S3_REGION: ${S3_REGION}
       S3_ENDPOINT: http://rustfs:9000
@@ -190,9 +193,9 @@ services:
       POLARIS_CATALOG: ${POLARIS_CATALOG}
       POLARIS_CREDENTIAL: ${POLARIS_ENGINE_CLIENT_ID}:${POLARIS_ENGINE_CLIENT_SECRET}
       # Only needed to run ingestion jobs by hand from this container (make run-*).
-      SHOP_JDBC_URL: jdbc:postgresql://postgres-prod:5432/${PROD_PG_DB}
-      SHOP_DB_USER: ${INGEST_DB_USER}
-      SHOP_DB_PASSWORD: ${INGEST_DB_PASSWORD}
+      MARKETPLACE_JDBC_URL: jdbc:postgresql://postgres-prod:5432/${PROD_PG_DB}
+      MARKETPLACE_DB_USER: ${INGEST_DB_USER}
+      MARKETPLACE_DB_PASSWORD: ${INGEST_DB_PASSWORD}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_CONNECT_URL: http://kafka-connect:8083
     volumes:

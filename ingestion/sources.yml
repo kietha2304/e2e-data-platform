@@ -27,66 +27,144 @@
 #   silver.<source>_<table>        current state, whichever the method
 
 sources:
-  shop:
+  marketplace:
     # Connection details come from environment variables with these names.
-    jdbc_url_env: SHOP_JDBC_URL
-    user_env: SHOP_DB_USER
-    password_env: SHOP_DB_PASSWORD
+    jdbc_url_env: MARKETPLACE_JDBC_URL
+    user_env: MARKETPLACE_DB_USER
+    password_env: MARKETPLACE_DB_PASSWORD
     schema: public
     # Debezium publishes each cdc table to the Kafka topic <topic_prefix>.<schema>.<table>.
-    topic_prefix: shop
+    topic_prefix: marketplace
     # How often Airflow runs each method (cron or preset).
     schedule:
       batch: "@hourly"
       cdc: "*/10 * * * *"
     cdc:
-      # Names of environment variables on the Kafka Connect worker.
-      user_env: SHOP_CDC_USER
-      password_env: SHOP_CDC_PASSWORD
-      # Both exist in the source database; see postgres/prod/init/03-access.sh.
+      user_env: MARKETPLACE_CDC_USER
+      password_env: MARKETPLACE_CDC_PASSWORD
       publication: edp_cdc
-      slot_name: edp_shop
-
+      slot_name: edp_marketplace
     tables:
-      # ---- Reference: small, changed by hand, reloaded in full
-      countries:
-        primary_key: [country_code]
+      markets:
+        primary_key: [market_code]
+      exchange_rates:
+        primary_key: [currency_code, rate_date]
       categories:
         primary_key: [category_id]
       brands:
         primary_key: [brand_id]
-      warehouses:
-        primary_key: [warehouse_id]
-      carriers:
-        primary_key: [carrier_id]
-
-      # ---- Catalogue, customers, marketing: master data with updated_at
-      suppliers:
-        primary_key: [supplier_id]
+      logistics_channels:
+        primary_key: [logistics_channel_id]
+      payment_methods:
+        primary_key: [payment_method_id]
+      commission_rates:
+        primary_key: [commission_rate_id]
+      fulfilment_centres:
+        primary_key: [fulfilment_centre_id]
+      platform_campaigns:
+        primary_key: [campaign_id]
+      users:
+        primary_key: [user_id]
         watermark_column: updated_at
+      user_addresses:
+        primary_key: [address_id]
+        watermark_column: updated_at
+      shops:
+        primary_key: [shop_id]
+        watermark_column: updated_at
+      shop_staff:
+        primary_key: [shop_staff_id]
+        watermark_column: updated_at
+      shop_status_history:
+        primary_key: [status_change_id]
+        watermark_column: changed_at
+      shop_follows:
+        primary_key: [follow_id]
+        watermark_column: updated_at
+        partition_by: months(created_at)
       products:
         primary_key: [product_id]
+        watermark_column: updated_at
+      product_variants:
+        primary_key: [variant_id]
         watermark_column: updated_at
       product_price_history:
         primary_key: [price_change_id]
         watermark_column: changed_at
-      customers:
-        primary_key: [customer_id]
+        partition_by: months(changed_at)
+      product_status_history:
+        primary_key: [status_change_id]
+        watermark_column: changed_at
+      inventory_levels:
+        primary_key: [inventory_level_id]
+        method: cdc
+      inventory_movements:
+        primary_key: [movement_id]
+        watermark_column: created_at
+        partition_by: months(created_at)
+      campaign_products:
+        primary_key: [campaign_product_id]
         watermark_column: updated_at
-      customer_addresses:
-        primary_key: [address_id]
+      shop_promotions:
+        primary_key: [shop_promotion_id]
         watermark_column: updated_at
-      promotions:
-        primary_key: [promotion_id]
+      shop_promotion_items:
+        primary_key: [shop_promotion_item_id]
+        watermark_column: created_at
+      vouchers:
+        primary_key: [voucher_id]
         watermark_column: updated_at
-
-      # ---- Sales: rows change state often and can be hard-deleted
+      voucher_claims:
+        primary_key: [voucher_claim_id]
+        watermark_column: updated_at
+        partition_by: months(claimed_at)
+      order_vouchers:
+        primary_key: [order_voucher_id]
+        watermark_column: created_at
+        partition_by: months(created_at)
+      coin_transactions:
+        primary_key: [coin_transaction_id]
+        watermark_column: created_at
+        partition_by: months(created_at)
+      ad_campaigns:
+        primary_key: [ad_campaign_id]
+        watermark_column: updated_at
+      ads:
+        primary_key: [ad_id]
+        watermark_column: updated_at
+      ad_keywords:
+        primary_key: [ad_keyword_id]
+        watermark_column: updated_at
+      ad_clicks:
+        primary_key: [ad_click_id]
+        watermark_column: clicked_at
+        partition_by: months(clicked_at)
+      ad_daily_stats:
+        primary_key: [ad_id, stat_date, placement]
+        watermark_column: updated_at
+        partition_by: months(stat_date)
+      ad_credit_transactions:
+        primary_key: [ad_credit_transaction_id]
+        watermark_column: created_at
+      affiliates:
+        primary_key: [affiliate_id]
+        watermark_column: updated_at
+      affiliate_conversions:
+        primary_key: [affiliate_conversion_id]
+        watermark_column: updated_at
+      live_sessions:
+        primary_key: [live_session_id]
+        watermark_column: updated_at
       carts:
         primary_key: [cart_id]
         method: cdc
         partition_by: days(created_at)
       cart_items:
         primary_key: [cart_item_id]
+        method: cdc
+        partition_by: days(created_at)
+      checkouts:
+        primary_key: [checkout_id]
         method: cdc
         partition_by: days(created_at)
       orders:
@@ -108,38 +186,50 @@ sources:
       refunds:
         primary_key: [refund_id]
         method: cdc
-
-      # ---- Fulfilment
+      product_daily_traffic:
+        primary_key: [product_id, traffic_date]
+        watermark_column: updated_at
+        partition_by: months(traffic_date)
       shipments:
         primary_key: [shipment_id]
         method: cdc
         partition_by: days(created_at)
+      shipment_tracking_events:
+        primary_key: [tracking_event_id]
+        watermark_column: event_at
+        partition_by: months(event_at)
       returns:
         primary_key: [return_id]
         method: cdc
       return_items:
         primary_key: [return_item_id]
         method: cdc
-
-      # ---- Inventory and procurement
-      inventory_levels:
-        primary_key: [product_id, warehouse_id]
-        method: cdc
-      inventory_movements:
-        primary_key: [movement_id]
+      order_settlements:
+        primary_key: [settlement_id]
         watermark_column: created_at
         partition_by: months(created_at)
-      purchase_orders:
-        primary_key: [purchase_order_id]
+      shop_wallet_transactions:
+        primary_key: [wallet_transaction_id]
+        watermark_column: created_at
+        partition_by: months(created_at)
+      shop_withdrawals:
+        primary_key: [withdrawal_id]
         watermark_column: updated_at
-      purchase_order_items:
-        primary_key: [purchase_order_item_id]
-        watermark_column: updated_at
-
-      # ---- Service
       product_reviews:
         primary_key: [review_id]
         watermark_column: updated_at
+        partition_by: months(created_at)
+      chat_conversations:
+        primary_key: [conversation_id]
+        watermark_column: updated_at
+        partition_by: months(started_at)
       support_tickets:
         primary_key: [ticket_id]
         watermark_column: updated_at
+      shop_penalty_points:
+        primary_key: [penalty_id]
+        watermark_column: issued_at
+      search_keyword_daily:
+        primary_key: [market_code, search_date, keyword]
+        watermark_column: updated_at
+        partition_by: months(search_date)

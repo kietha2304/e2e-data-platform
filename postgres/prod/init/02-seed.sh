@@ -2,17 +2,28 @@
 # Loads the source database. Runs once, when the postgres-prod data volume is
 # first created, after 01-schema.sql has created the bare tables.
 #
-# SEED_SCALE sets the size: 1 is the medium-sized retailer with about a million
-# orders and 15 million rows; 0.05 gives a twentieth of that in seconds.
+# SEED_SCALE sets the size: 1 is the marketplace with about a million checkouts
+# a year, 1.3 million orders and 35 million rows; 0.05 gives a twentieth of
+# that in seconds.
 #
 # The work is arranged so that as much as possible runs at the same time:
-#   1. One session: reference data, catalogue, customers, and the orders as
+#   1. One session: reference data, the calendar, users, shops, the catalogue,
+#      and the checkouts, orders and order lines as they were placed, all as
 #      working tables in the "seed" schema.
-#   2. Seven sessions side by side, each loading a few tables from them.
-#   3. Nine sessions side by side, building indexes, checking foreign keys
-#      and gathering statistics. Loading into bare tables first and indexing
-#      afterwards is several times faster than the other way round.
-#   4. One session: identity counters, triggers, and dropping the seed schema.
+#   2. Four sessions side by side: what became of each order; advertising; the
+#      catalogue tables; carts.
+#   3. Six sessions side by side: the money on each order, and beside it the
+#      tables that do not need it (status history, parcel scans, stock, reviews
+#      and service, traffic).
+#   4. Eleven sessions side by side: six load the tables that do need it, five
+#      build the indexes of tables that are complete by now. Then the shops,
+#      which carry what the other tables add up to.
+#   5. Ten sessions side by side, building the other indexes, checking foreign
+#      keys and gathering statistics. Loading into bare tables first and
+#      indexing afterwards is several times faster than the other way round.
+#   6. One session: identity counters, triggers, and dropping the seed schema.
+#
+# postgres/prod/checks.sql checks the result.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,19 +66,26 @@ trap restore_settings EXIT
 	SELECT PG_RELOAD_CONF();
 	SQL
 
-echo "seed: loading the shop at scale $scale"
-run 10-reference.sql 11-catalogue.sql 12-customers.sql 13-orders.sql
-step "orders generated"
+echo "seed: loading the marketplace at scale $scale"
+run 10-reference.sql 11-categories.sql 12-calendar.sql 13-accounts.sql 14-catalogue.sql 15-orders.sql
+step "orders placed"
 
-together 20-orders.sql 21-status-history.sql 22-payments.sql 23-shipments.sql \
-         24-carts.sql 25-inventory.sql 26-service.sql
+together 20-lifecycle.sql 22-ads.sql 23-catalogue-tables.sql 24-carts.sql
+step "orders followed through"
+
+together 30-money.sql 31-status-history.sql 32-tracking.sql 33-inventory.sql 34-service.sql 35-traffic.sql
+step "money worked out, first tables loaded"
+
+together 40-orders.sql 41-order-items.sql 42-payments.sql 43-shipments.sql 44-settlement.sql 45-users.sql \
+         80-status-history.sql 80-tracking.sql 80-inventory.sql 80-ads.sql 80-catalogue.sql
+run 50-shops.sql
 step "tables loaded"
 
 run 90-constraints.sql
-together 91-orders.sql 91-order-items.sql 91-status-history.sql 91-payments.sql 91-shipments.sql \
-         91-carts.sql 91-inventory.sql 91-customers.sql 91-catalogue.sql
+together 91-orders.sql 91-order-items.sql 91-status-history.sql 91-tracking.sql 91-shipments.sql \
+         91-inventory.sql 91-money.sql 91-ads.sql 91-accounts.sql 91-catalogue.sql
 step "indexes built and foreign keys checked"
 
 run 99-finish.sql
 rows=$("${psql[@]}" -At -c "SELECT TO_CHAR(SUM(reltuples), 'FM999,999,999') FROM pg_class WHERE relnamespace = 'public'::REGNAMESPACE AND relkind = 'r'")
-step "done: about $rows rows in 27 tables"
+step "done: about $rows rows in 58 tables"

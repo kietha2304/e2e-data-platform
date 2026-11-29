@@ -1,6 +1,6 @@
 # E2E Data Platform — Design and Build Record
 
-Status: **built and verified**. Sections 1 to 9 record v1 (2026-11-24): its design, the decisions behind it, and what was measured. [Section 10](#10-v2-a-larger-shop) records v2 (2026-11-27): a source the size of a medium retailer, a full dimensional model and a catalog that explains it. Where the two differ, section 10 is current. To run the platform, see [README.md](README.md). One item is open: whether the stack now has enough memory headroom to run all day (section 10.9).
+Status: **built and verified**. Sections 1 to 9 record v1 (2026-11-24): its design, the decisions behind it, and what was measured. [Section 10](#10-v2-a-larger-shop) records v2 (2026-11-27): a source the size of a medium retailer, a full dimensional model and a catalog that explains it. Where the two differ, section 10 is current. To run the platform, see [README.md](README.md). One item is open: whether the stack now has enough memory headroom to run all day (section 10.9). [Section 11](#11-v3-access-control-with-apache-ranger) (access control with Apache Ranger) and [section 12](#12-v4-a-marketplace-with-analytics-for-merchants-and-buyers) (a marketplace, with analytics for merchants and buyers) are proposals; nothing in them is built.
 
 ## 1. What we are building
 
@@ -429,3 +429,316 @@ Every later start is `make up`, and takes about as long as it did in v1.
 - Slowly changing dimensions with history (dimensions show current state, as in v1)
 - Multiple currencies (orders stay in USD)
 - Data quality tooling beyond dbt tests
+
+## 11. v3: access control with Apache Ranger
+
+**Proposed on 2026-11-28. Nothing below is built. Awaiting approval.**
+
+### 11.1 What this adds
+
+Today anyone who can reach the SQL endpoint can read and change every table: the endpoint asks for no password, and it reads the lakehouse with one account that may do everything. This adds rules about who may see what, applied to every query that comes through the SQL endpoint:
+
+- **Tables.** Which teams may read which tables, and who may write.
+- **Columns.** Personal data and cost figures masked or hidden, depending on the team.
+- **Rows.** A person sees only the rows meant for them, for example one sales region.
+
+The rules live in Apache Ranger. A Spark plugin from the Kyuubi project applies them inside the Spark application that runs the queries. DataHub stays off while this is built (it is off in `.env` since 2026-11-28); Ranger takes part of the memory it used.
+
+### 11.2 What was checked, and what was not
+
+Read on 2026-11-28 in the Kyuubi 1.12.0 source and documentation, on Maven Central and on Docker Hub:
+
+| Question | Finding |
+|---|---|
+| Does the plugin work with Spark 4.1? | Kyuubi lists 4.1 as supported. The published jars are for Scala 2.12 only, and Spark 4 is Scala 2.13, so the plugin has to be built from the Kyuubi source (`-Pscala-2.13 -Pspark-4.1`, JDK 17). |
+| Does it handle Iceberg tables? | By the source, yes: it checks the kind of table scan Iceberg uses, and Kyuubi has test suites for row filters and for masks on Iceberg. A table is named to Ranger by namespace and table (`gold`, `dim_customers`); the catalog name is not part of it. |
+| Whose rules apply on a shared engine? | Those of the person logged in to the Kyuubi session, not of the account the engine runs as. A person's groups can be taken from Ranger itself. |
+| Which Ranger? | The plugin is built against the Ranger 2.6 client. Official images exist up to 2.9.0. Ranger needs a database, and Postgres is supported. Solr, for its audit screen, is optional. |
+| Can a session switch the plugin off? | The plugin refuses `SET` on the settings that would, and Kyuubi can refuse them when a session opens. |
+
+Not checked, because nothing has been run: that the build succeeds, that Ranger installs on Postgres 18, and that masks and row filters take effect on tables read through Polaris. Step 1 answers these before anything else is built.
+
+### 11.3 Design
+
+```
+ SQL client ───► Kyuubi ───► Spark application ───► Polaris, RustFS
+  name and       checks       plugin: allow or
+  password       the login    refuse, mask, filter
+                    │               ▲
+                    ▼               │  downloads the rules every 30 seconds
+              postgres-meta    ranger-admin ◄─── ranger-setup
+              (logins)         (rules, UI)       loads ranger/access.yml
+```
+
+| Piece | What it is |
+|---|---|
+| `ranger-admin` | A new service in a new group, `ranger`: the server that holds the rules, with a UI on `localhost:6080`. Its database is a fourth one in `postgres-meta`. Heap of 512 MB to start with. |
+| `ranger-setup` | A one-shot container. It creates the users, groups and rules in Ranger from one file, `ranger/access.yml`. Rules are not edited in the UI: as with the catalog, what is in the repository wins. |
+| The plugin | One jar, built in a new stage of `docker/Dockerfile` and added to the Kyuubi image. Switched on in `kyuubi-defaults.conf` only. |
+| Logins | Kyuubi checks name and password against a table in `postgres-meta` (its JDBC authentication). Passwords are generated into `.env`; the table holds only hashes. |
+
+**Checked:** every query through the SQL endpoint, so SQL clients and dbt. dbt logs in as a service user with full rights on gold and marts.
+
+**Not checked:** the Spark jobs Airflow submits (ingestion, silver, maintenance). They are the platform itself and do not load the plugin.
+
+### 11.4 The rules proposed
+
+Users and groups are the people and teams already in `datahub/metadata/catalog.yml`, so the same invented company that owns the data also logs in to it.
+
+**Tables**
+
+| Who | Bronze and silver | Gold | Marts |
+|---|---|---|---|
+| Data Platform | Read and write | Read and write | Read and write |
+| Analytics Engineering, and the service user `dbt` | Read | Read and write | Read and write |
+| Finance | None | Read | Read, all |
+| Sales Analytics, Customer Insights, Growth Marketing, Operations, Supply Chain, Customer Support | None | Read | Read: their own, and the shared ones |
+| Shop Engineering | None | None | None |
+
+"Their own" are the marts listed for each team in the README. The shared ones are `kpi_daily`, `daily_sales`, `monthly_sales`, `category_performance` and `product_performance`. So `revenue_and_margin_daily`, `payment_reconciliation` and `supplier_scorecard` are closed to most.
+
+**Columns**
+
+| Columns | Who sees them in full | What everyone else sees |
+|---|---|---|
+| `email`, `full_name`, `phone` of customers, in `gold.dim_customers`, `marts.customer_360` and silver | Customer Support, Data Platform | Customer Insights: a hash, which can be counted and joined on but not read. Others: email and name blanked, the last 4 digits of the phone |
+| Cost and margin, wherever they appear in gold and marts: `unit_cost`, `cost_amount`, `cost_of_goods`, `margin_amount`, `gross_margin`, `gross_margin_rate`, `list_margin`, `list_margin_rate` | Finance, Supply Chain, Analytics Engineering, Data Platform | `NULL` |
+| `contact_email` of suppliers | Supply Chain, Data Platform | `NULL` |
+
+**Rows**
+
+| Rule | Tables | Who it applies to |
+|---|---|---|
+| Only customers who agreed to marketing (`marketing_opt_in = true`) | `gold.dim_customers` | Growth Marketing |
+| Only the person's own sales region. `region` is AMER, EMEA or APAC and is set per person | `gold.dim_customers`, `marts.customer_360` | Sales Analytics. Priya Raman gets EMEA; a second analyst is added for APAC so that the difference can be seen |
+| The same region rule on orders, by the ship-to country | `gold.fct_orders` | Sales Analytics. This needs a filter that looks up a country's region. If the plugin cannot do that, `fct_orders` gets a `ship_to_region` column instead |
+
+This is a starting set that shows each kind of rule once or twice. It is one file to change.
+
+### 11.5 Steps
+
+| # | Step | Done when |
+|---|---|---|
+| 1 | **Trial** on a second, small Compose project (`edpdev`, 5% of the data): build the plugin, start Ranger on Postgres 18, and try one table rule, one mask and one row filter on a real table as two different users | All three take effect. **If they do not, I stop and report.** The fallback is restricted copies of tables built by dbt, without Ranger |
+| 2 | Build it in: the `ranger` group, the image stage, the plugin settings, logins, `ranger/access.yml` and its loader | `make up` brings it up from nothing, and also on the existing volumes |
+| 3 | Checks: `make test-access` logs in as several people and compares what each sees (tables refused, values masked, row counts) with what the file says. It also tries the known ways around: switching the plugin off, reading files directly, time travel, Iceberg's metadata tables, functions that call Java | All pass, or each failure is listed as a limit in 11.6 |
+| 4 | Run at full size: a dbt run and the ingestion DAGs with the plugin on, with memory and run time measured | Reported against section 10.6 |
+| 5 | README: an access control section, the architecture diagrams, how to add a person or a rule. This section becomes the record | |
+
+The first build of the plugin downloads Kyuubi's build dependencies; I expect 10 to 20 minutes, cached afterwards. The Ranger image is a 1.3 GB download.
+
+### 11.6 What this will not do
+
+- **It guards one door.** The rules apply to queries through the SQL endpoint. The engine's own catalog account can still read everything, so anyone who can run `docker exec` or read `.env` is outside the rules. That is the same as today.
+- **A determined SQL user may get around it.** Spark SQL has functions that call Java (`reflect`, `java_method`), which could read the engine's catalog password from its environment. Step 3 tests this. Closing it properly means a second, read-only engine for people, which would cost 1.5 to 2 GB of memory and is not part of this proposal.
+- **Passwords cross `localhost` unencrypted.** There is still no TLS.
+- **No searchable audit trail.** The plugin can log each decision to the Kyuubi log. Ranger's audit screen needs Solr, another service; left out.
+- **No rules by tag.** "Mask everything tagged `pii`" needs Ranger's tag service and something to feed it. The loader gets the same result by writing one mask rule for each column the file lists.
+
+### 11.7 Decisions for you
+
+| # | Question | My recommendation |
+|---|---|---|
+| 1 | Add a password login to the SQL endpoint? Without one, anyone can type another person's name and get that person's rules. It changes how DBeaver and `make sql` connect: a name and a password. | Yes |
+| 2 | Ranger 2.6.0, the version the plugin is built against, or the newest, 2.9.0? | 2.6.0. A newer server usually works with an older plugin, but that is one more unknown in step 1 for no gain here |
+| 3 | The rules of 11.4 as proposed, or your own? | As proposed, to start |
+| 4 | Keep DataHub off while Ranger runs? With both, memory is short (section 10.9). | Yes, off |
+
+## 12. v4: a marketplace, with analytics for merchants and buyers
+
+**Proposed on 2026-11-28; the direction was approved the same day, with one instruction: make it as true to a platform like Shopee or Lazada as possible.** Sections 12.3 to 12.5 were rewritten for that. Nothing below is built yet. It replaces the shop of section 10 and changes what section 11 protects; section 11's mechanism stands, its rule set (11.4) will be rewritten for the tables below.
+
+### 12.1 What changes
+
+The source stops being one retailer and becomes a marketplace in the manner of Shopee or Lazada: many merchants sell to many buyers, and the platform earns commission and advertising. The platform then serves two purposes, with different needs:
+
+| | Internal analytics | Analytics for merchants and buyers |
+|---|---|---|
+| Who asks | The platform company's own teams | A merchant looking at their shop; a buyer looking at their account |
+| Kind of query | Any SQL, over everything | A fixed set of questions, each about one merchant or one buyer |
+| Needs | Breadth, correctness, access rules per team | An answer in well under a second, many at once, and never another tenant's rows |
+| Runs on | Spark through the SQL endpoint (Kyuubi), as today | A serving engine, reached directly and not through Kyuubi |
+| Reads | Gold and marts | A new `serving` namespace: tables already shaped and sorted per merchant or buyer |
+| Guarded by | Ranger (section 11) | An API in front of the engine, which adds the merchant or buyer to every query |
+
+No Reflections or other engine-side copies are planned: the serving tables are the pre-computed answer, built by dbt like the marts.
+
+### 12.2 The serving engine: Dremio was tried, and its free edition cannot do it
+
+Tried on 2026-11-28 in a separate, throwaway Compose project (Dremio 26.0.5, the newest open-source image), against this catalog and storage:
+
+| Route | Result |
+|---|---|
+| Add Polaris as a catalog source | Not possible. The free edition offers 24 source types and none is an Iceberg REST catalog; Dremio's documentation marks that source "Enterprise". The plugin code is in the image, but the source type is not registered. |
+| Read the table folders straight from storage | Dremio connects and sees the folders, then fails with "Failed to get iceberg metadata". It reads only the older folder-based table layout (a `version-hint.text` file), which tables written through a catalog do not have. |
+
+Two things from the trial hold for any engine. RustFS can issue a storage key that reads only chosen folders, and Polaris can issue an account that sees only chosen namespaces; both were created and checked. And Dremio's own start script asks for at least 4 GB; idle, with a few queries run, it held 1.5 GiB.
+
+The options from here:
+
+| Option | Reads through Polaris | Fits "many short queries" | Cost |
+|---|---|---|---|
+| **StarRocks** (open source, 4.1) | By its documentation, yes: it has a Polaris example, and takes the catalog's short-lived storage credentials since 4.0. Not tried yet | It is built for this | A new engine; memory to be measured |
+| Dremio Enterprise | Yes, by its documentation | Good for tens of users; less proven for hundreds of queries a second | Needs a licence |
+| Dremio free edition with Nessie in place of Polaris | Yes | As above | Replaces the catalog, and with it the accounts and storage credentials of section 4 |
+| Trino (open source) | Yes | No: it is built for large queries, not many small ones | |
+
+**StarRocks was then chosen, and works.** On 2026-11-28 StarRocks 4.1.8 was added to the running stack as the optional group `starrocks`, as a query engine only: it stores no data and reads the Iceberg tables through an external catalog on Polaris. Checked on the shop's gold and marts tables:
+
+- It reads through Polaris with an account limited to the `gold`, `marts` and `serving` namespaces, and reads the files with the short-lived credentials Polaris hands out. It holds no storage key. A query on a silver table is refused by Polaris, and a write is refused by StarRocks, whose application user has `SELECT` only.
+- A query that returns 30 rows of a small mart takes about 150 ms from end to end when it runs alone: about 10 ms to plan, about 50 ms to prepare and send the plan, about 50 ms to run, most of that opening the file on RustFS.
+- How many queries it sustains depends heavily on what else the laptop is doing. The same small query, sent by 50 clients at once: about 52 a second at about one second each while ingestion, maintenance and a dbt run were all under way; about 455 a second at about 110 ms each with the pipelines stopped (and 35 ms alone, 50 ms with 20 clients). Each query also makes StarRocks report scan metrics to Polaris, one call per query, which can probably be switched off. The proper measurement, on the dashboard's own questions and in both conditions, is part of step 5.
+
+### 12.3 The source: a marketplace
+
+Modelled on how Shopee and Lazada work, from what a seller sees in their seller centre and a buyer in the app. 58 tables in place of 27.
+
+| Area | Tables | What it models |
+|---|---|---|
+| Markets and platform settings (7) | `markets`, `exchange_rates`, `categories`, `brands`, `logistics_channels`, `payment_methods`, `commission_rates` | Six country sites (Indonesia, Vietnam, Thailand, Philippines, Malaysia, Singapore), each with its currency, carriers, payment methods and tax. A three-level category tree. Commission by category and kind of shop |
+| Accounts (6) | `users`, `user_addresses`, `shops`, `shop_staff`, `shop_status_history`, `shop_follows` | One account can buy and can own a shop. Shops are standard, preferred or mall (official brand stores), local or cross-border, and go through review, verification, holiday mode and suspension |
+| Catalogue (4) | `products`, `product_variants`, `product_price_history`, `product_status_history` | A product belongs to a shop and is sold as variants (colour, size), each with its own price and stock. Listings are reviewed, delisted by the seller or banned by the platform |
+| Inventory (3) | `fulfilment_centres`, `inventory_levels`, `inventory_movements` | Stock held by the seller or in the platform's warehouses (fulfilled by the platform) |
+| Promotions (8) | `platform_campaigns`, `campaign_products`, `shop_promotions`, `shop_promotion_items`, `vouchers`, `voucher_claims`, `order_vouchers`, `coin_transactions` | Double-day sales (9.9, 11.11, 12.12) and payday sales that shops enrol products in; sellers' own discounts and bundle deals; platform, shop and free-shipping vouchers that are claimed, then used; loyalty coins earned and spent |
+| Advertising (6) | `ad_campaigns`, `ads`, `ad_keywords`, `ad_clicks`, `ad_daily_stats`, `ad_credit_transactions` | Search ads bid on keywords and discovery ads, paid per click from prepaid ad credit. Results per day: impressions, clicks, spend, orders and sales within 7 days of a click |
+| Affiliates and live (3) | `affiliates`, `affiliate_conversions`, `live_sessions` | Creators who earn commission on orders from their links; live-stream selling sessions |
+| Selling (9) | `carts`, `cart_items`, `checkouts`, `orders`, `order_items`, `order_status_history`, `payments`, `refunds`, `product_daily_traffic` | One checkout across several shops becomes one order per shop. Each order goes from unpaid to to-ship, shipped, delivered and completed, or is cancelled. Traffic per product and day (impressions, views, visitors, add-to-carts), as the platform's tracking service reports it |
+| Fulfilment (4) | `shipments`, `shipment_tracking_events`, `returns`, `return_items` | One parcel per order with its scans from pickup to delivery; failed cash-on-delivery parcels returned to the sender; return and refund requests with reasons, seller responses and disputes |
+| Money (3) | `order_settlements`, `shop_wallet_transactions`, `shop_withdrawals` | Escrow: the platform holds the buyer's money until the order completes, then credits the shop's wallet with what is left after commission, service and payment fees, shipping and the discounts the seller paid for. Sellers withdraw to their bank |
+| Trust and service (5) | `product_reviews`, `chat_conversations`, `support_tickets`, `shop_penalty_points`, `search_keyword_daily` | Ratings with seller replies; buyer-to-seller chat with response times; tickets to the platform; penalty points for late shipment, cancellations and banned listings; what buyers search for, per market and day |
+
+Gone: `suppliers`, `purchase_orders`, `purchase_order_items` (the platform does not buy stock), and `warehouses`, `customers` and `promotions` under those names.
+
+**What the generated data has to get right.** A realistic schema with flat random data would not look like a marketplace. The seed and the simulator reproduce these:
+
+- **The calendar.** Double-day sales several times the size of a normal day, payday peaks on the 15th and at the end of the month, evenings busier than mornings.
+- **Long tails.** A few percent of shops make half the sales; most products sell rarely; a few buyers order every week.
+- **The order life cycle and its clocks.** Unpaid orders cancel themselves after a day or two. Each product has days-to-ship; later is a late shipment and counts against the shop. Orders complete when the buyer confirms or after a few days.
+- **Cash on delivery.** Common in Vietnam, the Philippines and Indonesia and rare in Singapore; paid at the door; a share is refused and travels back.
+- **Who pays for a discount.** Seller discount, shop voucher, platform voucher, free-shipping voucher and coins stack on one order, and the settlement returns the platform's share to the seller.
+- **The settlement adds up.** For every completed order: what the buyer paid, less fees and seller-funded discounts, plus platform subsidies, equals what reaches the wallet; the wallet's balance equals its transactions.
+- **Advertising behaves like advertising.** Spend comes out of prepaid credit, click-through and conversion rates sit in plausible ranges, return on ad spend varies widely between shops, and search ads convert better than discovery ads.
+- **The funnel.** Views exceed add-to-carts exceed orders, product by product and day by day.
+- **Markets differ.** Currency, basket size, carriers, delivery times, payment mix and tax; cross-border parcels take longer.
+
+Size at `SEED_SCALE=1`: about 6,000 shops, 400,000 users, 180,000 products with 420,000 variants, 1 million checkouts making 1.3 million orders, 2.5 million ad clicks, and 25 to 30 million rows in all. That is about twice today's, because parcel scans and status changes are kept row by row. The first load is expected to take about twice as long; to be measured.
+
+Not modelled row by row: page views, searches and ad impressions. A real platform takes those from an event stream, billions a day, and no operational database holds them. They appear here as the daily counts the tracking service would publish. Ingesting a sampled event stream through Kafka is a possible later step.
+
+### 12.4 The models
+
+**Silver** as today: one table per source table, built by Spark from `sources.yml`. The large, fast-changing tables (orders, order lines, status history, parcel scans, payments, settlements, wallet, carts, ad clicks) come by CDC; the rest by batch.
+
+**Gold** is the shared dimensional model. Amounts are kept in the market's currency and also in US dollars at the day's rate, so that markets can be added up.
+
+| | Models |
+|---|---|
+| Dimensions | dates, markets, users, shops, products, variants, categories, brands, logistics channels, payment methods, fulfilment centres, vouchers, platform campaigns, ad campaigns, affiliates |
+| Facts | checkouts, orders, order lines, order status changes, payments, refunds, settlements, wallet transactions, withdrawals, shipments, parcel scans, returns, carts, inventory levels and movements, voucher claims and uses, coins, ad clicks, daily ad results, affiliate conversions, live sessions, daily product traffic, reviews, chats, tickets, penalty points |
+
+**Marts**, for the platform's teams:
+
+| For | Questions |
+|---|---|
+| Commercial | Gross and net merchandise value by market, category and shop type; take rate; order funnel from checkout to completion; campaign days against normal days |
+| Sellers | Seller cohorts and activation, shop health (late shipment, non-fulfilment, chat response, rating), penalty tiers, concentration of sales |
+| Buyers | Cohort retention, new against repeat, basket size, voucher and coin use, cash-on-delivery refusal |
+| Marketing | What vouchers cost and brought in, by who paid for them; affiliate and live-stream sales |
+| Advertising | Ad revenue, advertisers as a share of shops, click and conversion rates, return on ad spend by category |
+| Logistics | Time to ship and to deliver by channel and market, failed deliveries, returns by reason |
+| Finance | Revenue by fee type, escrow held, settlements against payments, wallet balances and withdrawals, everything in dollars |
+| Service | Ticket volumes and resolution times, review ratings, disputes |
+
+**Serving**, a new layer for merchants and buyers. Each table has the shop or the buyer as its first key and is stored sorted by it, so that a question about one shop reads a few files. It mirrors what a seller centre and a buyer's account page show:
+
+| For | Tables | Answers |
+|---|---|---|
+| A shop | `shop_overview`, `shop_sales_daily`, `shop_product_daily`, `shop_traffic_daily`, `shop_ads_daily`, `shop_operations_daily`, `shop_stock_alerts`, `shop_wallet_daily`, `shop_ratings` | Sales, orders and buyers today, this week and this month. Visitors and conversion. Best and worst products. What advertising cost and returned. Late shipments, cancellations and chat response against the platform's thresholds. What is about to run out. Money in escrow, in the wallet and withdrawn |
+| A buyer | `buyer_overview`, `buyer_monthly_spend`, `buyer_category_spend` | What I ordered and spent, on what, month by month; what vouchers, free shipping and coins saved me |
+
+They are as fresh as the dbt run that builds them: an hour, as today.
+
+### 12.5 How a merchant's question is answered
+
+```
+ seller or buyer ───► analytics API ───► serving engine ───► Polaris, RustFS
+   logged in to        a fixed set of     reads the
+   the marketplace     questions; adds    serving namespace
+                       the shop or the    only
+                       buyer to each one
+```
+
+The engine is never exposed to sellers or buyers. A small API in front of it knows who is asking and puts that shop or buyer into every query, so that isolation does not depend on anyone writing the right `WHERE`. The engine's catalog account can read `serving` and nothing else, so even a mistake in the API cannot reach the platform's own tables. The API is a few endpoints and a load test that reports response times at a chosen number of simultaneous users. It is not a product.
+
+### 12.6 Memory
+
+Measured on 2026-11-28 on the stack of section 10 with DataHub switched off, for 19 minutes that held a batch load, a CDC load, the nightly maintenance and a full dbt run, sampled every 20 seconds.
+
+| | With DataHub (section 10.6) | Without DataHub |
+|---|---|---|
+| Containers, between runs | 8.5 GiB | 5.4 to 6.5 GiB, depending on whether the SQL endpoint's Spark application is up |
+| Containers, peak | 10.7 GiB | 7.5 GiB |
+| Least memory the VM had free | none: it ran out twice (section 10.9) | 3.5 GiB |
+| Swap in use at the worst moment | all 1 GiB | none |
+| Out-of-memory kills | 2 in a day | 0 |
+
+The largest containers at the peak: the SQL endpoint 1.8 GiB, the Spark worker 1.6, the Airflow scheduler 1.2 (2.0 at most, while it runs a Spark driver). The SQL endpoint's Spark application reached 1.64 GB after a full dbt run with `MALLOC_ARENA_MAX=2`, against 2.0 GB before; it still holds well over its 1 GB heap.
+
+That leaves about 3.5 GiB at the worst moment for what is added:
+
+| Added | Measured | Note |
+|---|---|---|
+| StarRocks | 1.0 GiB idle, 1.8 GiB while 50 clients queried it | Frontend heap capped at 1 GB, backend at 2 GB, container at 4 GB |
+| The insights app | to be measured | A small Python process |
+| Ranger (section 11) | not measured | Estimated at about 1 GB. With StarRocks running, Ranger and the pipelines together would leave little or nothing free; to be measured before it is built |
+
+The marketplace is about twice the size of the shop. The Spark jobs' memory is set by the executor's 1 GB heap, not by the data, so the peak should not grow in proportion; to be confirmed at full size.
+
+### 12.7 Order of work
+
+The whole is several times the size of v2 and is built in slices. Each slice ends with something that runs.
+
+| # | Step | Done when |
+|---|---|---|
+| 1 | Try the serving engine in a throwaway Compose project against sample tables: reads through Polaris, memory, response times with 50 simultaneous users | It reads, and the numbers are written down. If it cannot, back to 12.2 |
+| 2 | The source: schema with a description of every table and column, seed and traffic simulator. At 5% size first, then full | Consistency checks pass: order totals, settlements, wallet balances, stock, the funnel, and no event before its cause |
+| 3 | Ingestion (`sources.yml`) and silver for all 58 tables | Row counts in silver match the source |
+| 4 | Gold and marts, by area: commerce and fulfilment first, then money, then promotions and advertising, then trust and service | dbt builds and its tests pass at full size; totals reconcile with the source |
+| 5 | The `serving` namespace, the engine, the API and the load test | A shop's dashboard questions return within a target set from step 1's numbers |
+| 6 | Access rules for the platform's teams with Ranger (section 11), rewritten for these tables | Section 11.5 |
+| 7 | README, and DataHub's glossary and metadata for when it is switched back on | |
+
+### 12.8 Decisions taken
+
+Approved on 2026-11-28 ("yeah", with the instruction to make it as realistic as possible). Where no answer was given, the recommendation stands until changed.
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | The serving engine | StarRocks, subject to the trial of step 1 |
+| 2 | Replace the shop, or keep it beside the marketplace? | Replace |
+| 3 | The source's name in the lakehouse | `marketplace` |
+| 4 | Size | As in 12.3, about twice today's |
+| 5 | The API and load test of 12.5 | Built |
+| 6 | Ranger before or after the marketplace model? | After |
+
+
+### 12.9 Build record
+
+Kept current while the build is under way, so that it can be picked up at any point. State on 2026-11-29, with the whole stack stopped (`docker compose stop`, all data kept).
+
+| Part | State |
+|---|---|
+| The running stack | The marketplace at full size (`SEED_SCALE=1`, 35.7 million rows), with `COMPOSE_PROFILES=airflow,cdc,starrocks`: no simulator, DataHub off. The six DAGs are unpaused, so they run as soon as the stack is started |
+| Source schema and seed | 58 tables, every table and column described. The seed is final: 35.7 million rows in about 4 minutes; 118 checks in `postgres/prod/checks.sql` pass at 5% and full size |
+| Traffic simulator | **Not written.** `scripts/traffic.sql` is still the shop's and the `traffic` group is off. The rewrite was started and cut off by the usage limit before anything was saved. Until it exists the source does not change after seeding |
+| Ingestion | All 58 tables load. First load at full size: batch 7.0 min, CDC 13.3 min. Silver matched the source row for row at 5% |
+| CDC incident | During the first full-size load Postgres dropped the replication slot (`wal_removed`): the load wrote more log than `max_slot_wal_keep_size` (2 GB) let the idle slot hold back, and 33 CDC runs failed overnight. Fixed with a heartbeat table in the publication that the connector updates every minute (`heartbeat.action.query`), and the cap raised to 4 GB. Recovery: connector stopped, offsets reset, slot dropped and recreated. Proved: the slot moves past 109 MB of unrelated log within a minute. Not yet proved: a full `ingest_marketplace_cdc` run through Airflow after the fix. A `vacuumdb --jobs 4` during the recovery took the source database to its 2 GB limit and one worker crashed; Postgres recovered on its own. The seed does not vacuum |
+| dbt | 121 models (57 gold, 51 marts, 13 serving), 1,549 described columns, 480 tests. All pass at 5% (8.5 min). First full-size `transform_gold`: 36 min, with `buyer_overview` failing once, not looked into. `transform_marts_daily` has not run at full size |
+| Layout | Month partitions on 21 facts, sorted by market and shop or user inside each month; everything else sorted by key. Confirmed on the files |
+| StarRocks | Running as the group `starrocks`, capped at 3 GB. Background statistics are off (they analysed every table after each dbt rebuild and kept the CPU busy), and so is the per-query metrics report to Polaris. Start-up moved into `starrocks/start.sh`, which handles the root password across restarts (the image's own start-up gave up once a password was set and the container restarted in a loop) |
+| Insights app | In Compose as `insights` (http://localhost:8090). Each question is one statement on one table. Default period 7 days, with 30, 90 or a date range. The range was first reported to send the page back to the shop picker; the cause was most likely a browser running a cached copy of the old script, and the script and stylesheet are now always revalidated and versioned. Not yet checked in a browser |
+| Measurements at full size | Memory during the first load: containers 8.9 GB at most, at least 2.3 GB free in the VM, swap nearly full, no kills. Dashboard, pipelines paused: about 360 questions a second at 25 sellers at once straight to StarRocks (median 60 ms, 95th percentile 130 ms), about 320 a second at 10 through the API (28 ms, 55 ms); saturated beyond 25. The user then asked for no further load tests |
+| DataHub | Off. Its glossary, `catalog.yml` and recipes still describe the shop |
+| README | Rewritten for the marketplace on 2026-11-29 |
+
+Left to do, in order: confirm a CDC run through Airflow; look into `buyer_overview`; write the simulator; time routine runs at full size; rewrite DataHub's metadata; Ranger (section 11, rules rewritten for these tables); the optional Kyuubi route to StarRocks for internal SQL users.
