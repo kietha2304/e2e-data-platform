@@ -636,7 +636,7 @@ The marketplace replaced the original single shop on 2026-11-28. The design, the
 
 ## Security
 
-This setup is for one machine. Before putting it on a shared server, note what is missing:
+This setup is for one machine. Before putting it on a shared server, note what is missing. [PRODUCTION.md](PRODUCTION.md) describes what changes for production, component by component.
 
 - Every port is bound to `127.0.0.1`. `HOST_BIND` in `.env` controls this.
 - There is no TLS between services.
@@ -671,4 +671,5 @@ dbt/                  staging, gold, marts and serving models, their description
 datahub/              DataHub's recipes, metadata and enrichment (still the old shop's)
 scripts/              .env generator, traffic simulator (still the old shop's), Kafka topic viewer
 PLAN.md               the design, the decisions behind it and what was measured
+PRODUCTION.md         what changes to run it in production
 ```
