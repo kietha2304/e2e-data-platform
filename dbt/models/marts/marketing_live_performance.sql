@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- Live-stream selling per market and month.
 SELECT
     market_code,

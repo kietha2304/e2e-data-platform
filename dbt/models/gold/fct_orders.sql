@@ -1,4 +1,13 @@
-{{ config(partition_by=['months(order_date)']) }}
+{{ config(materialized='incremental', incremental_strategy='insert_overwrite', on_schema_change='append_new_columns', partition_by=['months(order_date)']) }}
+{% set first_month = first_month_to_replace(
+    [{'silver': 'orders', 'event': 'ordered_at'},
+     {'silver': 'order_items', 'through': 'orders', 'key': 'order_id', 'event': 'ordered_at'},
+     {'silver': 'refunds', 'through': 'orders', 'key': 'order_id', 'event': 'ordered_at'},
+     {'silver': 'order_settlements', 'through': 'orders', 'key': 'order_id', 'event': 'ordered_at'},
+     {'silver': 'checkouts', 'through': 'orders', 'key': 'checkout_id', 'event': 'ordered_at'},
+     {'silver': 'exchange_rates', 'event': 'rate_date'}],
+    reference=['markets', 'payment_methods']
+) %}
 
 -- One row per order: what one buyer bought from one shop in one checkout.
 WITH items AS (
@@ -77,7 +86,8 @@ SELECT
     o.shipped_at > o.ship_by_at AS is_late_shipment,
     -- The seller's clock starts at payment, or at the order itself when the buyer pays on delivery.
     ROUND((UNIX_TIMESTAMP(o.shipped_at) - UNIX_TIMESTAMP(CASE WHEN o.is_cod THEN o.ordered_at ELSE o.paid_at END)) / 3600, 1) AS hours_to_ship,
-    ROUND((UNIX_TIMESTAMP(o.delivered_at) - UNIX_TIMESTAMP(o.shipped_at)) / 3600, 1) AS hours_to_deliver
+    ROUND((UNIX_TIMESTAMP(o.delivered_at) - UNIX_TIMESTAMP(o.shipped_at)) / 3600, 1) AS hours_to_deliver,
+    CURRENT_TIMESTAMP() AS _refreshed_at
 FROM {{ ref('stg_marketplace__orders') }} AS o
 INNER JOIN {{ ref('stg_marketplace__markets') }} AS m ON m.market_code = o.market_code
 LEFT JOIN {{ ref('stg_marketplace__checkouts') }} AS c ON c.checkout_id = o.checkout_id
@@ -89,4 +99,6 @@ LEFT JOIN {{ ref('stg_marketplace__order_settlements') }} AS s ON s.order_id = o
 LEFT JOIN {{ ref('dim_exchange_rates') }} AS x
     ON x.currency_code = o.currency_code
     AND x.date_day = CAST(FROM_UTC_TIMESTAMP(o.ordered_at, m.timezone) AS DATE)
-ORDER BY CAST(DATE_TRUNC('month', CAST(FROM_UTC_TIMESTAMP(o.ordered_at, m.timezone) AS DATE)) AS DATE), o.market_code, o.shop_id, CAST(FROM_UTC_TIMESTAMP(o.ordered_at, m.timezone) AS DATE)
+{{ events_from(first_month, 'o.ordered_at') }}
+{{ months_from(first_month, 'CAST(FROM_UTC_TIMESTAMP(o.ordered_at, m.timezone) AS DATE)', prefix='AND') }}
+ORDER BY TRUNC(order_date, 'MM'), o.market_code, o.shop_id, order_date

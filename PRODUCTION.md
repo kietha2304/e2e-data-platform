@@ -42,14 +42,14 @@ Three things follow directly from these targets:
 | On the laptop | Why it is there | In production |
 |---|---|---|
 | Everything on one machine in Docker Compose | It fits in 12 GB | Separate machines per role, on Kubernetes or managed services |
-| One Spark executor, one Airflow pool slot for all heavy work | Memory | Executors that scale with the work, and separate pools per workload |
+| One Spark executor and one Airflow pool for all heavy work: one gold build, five nightly marts or one Spark job at a time | Memory | Executors that scale with the work, and separate pools per workload |
 | A generated source database and a simulator | There is no real marketplace | The marketplace's own database, read through a replica for batch and the primary's log for CDC |
 | One broker, one of everything, no replicas | Memory | At least three of each stateful service, across zones |
 | Secrets in `.env`, passed as environment variables | Simplicity | A secrets manager, injected at run time, rotated |
 | No TLS, no authentication on the SQL endpoint, no login on the dashboard | Simplicity | TLS everywhere, Kyuubi authentication, the marketplace's own login for sellers |
 | RustFS's admin keys used by Polaris to issue credentials | RustFS has no role service | Cloud object storage and a role that Polaris assumes, scoped per table |
 | No backups, no alerts | One user, who watches | Backups with tested restores, alerts that reach someone |
-| Gold, marts and serving rebuilt in full every hour | Simple and correct at this size | The largest facts made incremental, so the hourly run stays short as the data grows |
+| Gold, marts and serving built every two hours, and only when silver has changed | Halves the work on a machine that does other things too | Every hour: `GOLD_EVERY` in [airflow/dags/gold_refresh.py](airflow/dags/gold_refresh.py) |
 
 ## Target architecture
 
@@ -88,7 +88,7 @@ Three things follow directly from these targets:
                                         ▼
                          seller centre (browser, mobile app)
 
- Alongside: secrets manager · metrics, logs and alerts · DataHub · Ranger
+ Alongside: secrets manager · metrics, logs and alerts · Ranger
 ```
 
 ## Component by component
@@ -108,13 +108,13 @@ Three things follow directly from these targets:
 
 ### Batch engine
 
-- **Spark on Kubernetes** (the Spark operator) or a managed Spark service. Remove the laptop's limits: `SPARK_WORKER_MEMORY` sized for one executor, `spark.dynamicAllocation.maxExecutors=1`, and the single-slot Airflow pool that makes every job wait for the others. Give ingestion, dbt and maintenance their own pools so that a long maintenance run cannot hold up the hourly build.
+- **Spark on Kubernetes** (the Spark operator) or a managed Spark service. Remove the laptop's limits: `SPARK_WORKER_MEMORY` sized for one executor, `spark.dynamicAllocation.maxExecutors=1`, and the Airflow pool that makes ingestion and dbt wait for each other. Give ingestion, dbt and maintenance their own pools so that a long maintenance run cannot hold up the hourly build.
 - **Kyuubi.** Two or more servers with high availability through ZooKeeper or etcd. Turn on authentication (LDAP or the company's identity provider) and use user or group share levels, so that each team's queries run in an engine with its own identity. That identity is what the Ranger plugin checks ([PLAN.md](PLAN.md), section 11). dbt keeps a service user with its own engine.
 - **The SQL endpoint's driver.** On the laptop the driver's memory grew over hundreds of queries until it was restarted. Watch driver memory per engine and let engines expire after a number of hours or queries.
 
 ### Transformation
 
-- **Make the largest facts incremental.** The first full build took 36 minutes on the laptop, led by `fct_parcel_scans`, `fct_order_status_changes`, `fct_order_items` and `fct_orders`. These grow with every order, and a full rebuild every hour grows with them. The project already has the macros for incremental merges ([dbt/macros/incremental.sql](dbt/macros/incremental.sql)); bring them back for the facts above first, and measure the hourly run after each.
+- **Extend the incremental tables as the data grows.** The 16 tables that were slowest to build replace only the months that can have changed ([dbt/macros/incremental.sql](dbt/macros/incremental.sql)); everything else is rebuilt in full. Watch the build time per model, and convert the next one when rebuilding it takes much longer than dbt needs to start. Compare each with a full rebuild, row by row, before relying on it. Keep ingestion from changing silver while dbt reads it, as the shared pool does here, or widen the three minutes of overlap those macros allow for.
 - **Keep serving tables atomic.** A serving table is replaced in one commit by dbt, so a reader sees the old table or the new one, never half of each. Keep it that way: do not switch serving models to incremental merges without checking that the dashboard can tolerate a table caught between two runs.
 - **dbt in CI.** Every change to a model runs `dbt build` on the changed models and everything downstream (`state:modified+`) against a staging environment with the generated marketplace at 5% (`SEED_SCALE=0.05`, about 2 million rows, minutes to load). A failing test blocks the merge.
 - **Protect the serving contract.** A serving table's columns are the API's input. Keep the check that compares each model's columns with its YAML, and add one that compares the serving YAML with the statements in [apps/insights/app/queries.py](apps/insights/app/queries.py), or use dbt's enforced model contracts if the adapter version in use supports them.
@@ -140,9 +140,8 @@ Three things follow directly from these targets:
 - **Scale and protect.** Several API instances behind a load balancer, a rate limit per seller, the static files from a CDN, request and error metrics per question. The API already reports how long each question spent in the engine (`Server-Timing`); keep it in the logs.
 - **Buyer endpoints.** The three buyer endpoints exist and are untested in a browser; they need the same identity rule (the buyer from the login) before anyone outside the team can reach them.
 
-### Catalog and access control
+### Access control
 
-- **DataHub**: switch it back on once its glossary, organisation and lineage files in [datahub/](datahub/) describe the marketplace; the source and dbt descriptions are already current. It needs about 2.5 GB on its own.
 - **Ranger**: the design is in [PLAN.md](PLAN.md), section 11 (Kyuubi's Spark plugin, rules in one file in the repository, users and groups from the company directory). Its rule set must be rewritten for the marketplace's tables before it is built.
 
 ## Security and privacy
@@ -158,9 +157,9 @@ Three things follow directly from these targets:
 
 ## Data quality and observability
 
-- **Tests**: dbt's 480 tests run with every build. The relationship tests between CDC facts and batch dimensions warn by design; everything else fails the task.
+- **Tests**: a model's own tests run with every build of it, and fail the task. The 27 relationship tests between CDC facts and batch dimensions warn by design and run once a night.
 - **Freshness**: alert when `serving.data_status.refreshed_at` is more than two hours old, when the newest `ordered_at` in silver is more than 30 minutes behind the source, and when the CDC lag in Kafka grows run after run.
-- **Reconciliation**: `marts.settlement_reconciliation` already checks settlements against completed orders and wallet income. Add a daily count of orders, payments and settlements in the source against silver and gold for the previous day, by market, as the README's 5% check did by hand.
+- **Reconciliation**: `marts.finance_settlement_reconciliation` already checks settlements against completed orders and wallet income. Add a daily count of orders, payments and settlements in the source against silver and gold for the previous day, by market, as the README's 5% check did by hand.
 - **Generated-data checks**: [postgres/prod/checks.sql](postgres/prod/checks.sql) checks the generated marketplace. Most of its rules (order totals, the escrow formula, ledgers that add up) hold for the real one too; run them against the replica as a nightly control, and investigate any that fail rather than expecting none.
 - **Metrics and logs** for each component in one place: Postgres slot state and lag, Kafka and Connect lag, Spark job and executor memory, Airflow run durations, Polaris request errors, StarRocks query latency and queue length, the API's latency per question and error rate. Logs centralised and searchable by run and request.
 - **Memory.** On the laptop, two kernel out-of-memory kills were found only by reading the kernel log. In production every service has memory requests and limits that sum to what its node has, and a killed container raises an alert.
@@ -210,11 +209,11 @@ Sizes depend on the real marketplace's volume and on the targets agreed above, s
 | 2 | Environments, infrastructure as code, secrets manager, networks | Staging can be created and destroyed from the repository |
 | 3 | Object storage, Polaris with an assumed role, its Postgres | Spark in staging reads and writes through Polaris with scoped credentials |
 | 4 | Spark on Kubernetes, Kyuubi with authentication, Airflow | The current pipelines run unchanged in staging on the generated data at full size |
-| 5 | Incremental facts | The hourly `transform_gold` stays under 15 minutes at full size |
+| 5 | Gold every hour (`GOLD_EVERY`), with the incremental tables at production volume | The hourly `transform_gold` stays under 15 minutes at full size |
 | 6 | StarRocks cluster, the API with identity from the login, caching | The load test meets the dashboard's targets in staging with the pipelines running |
 | 7 | Metrics, logs, alerts, runbooks | Every alert in this document fires in a staging drill |
 | 8 | Ingestion from the real database: replica, publication, slot, initial load | Silver matches the source for every table, by count and by checksum on a sample |
-| 9 | Ranger, DataHub, personal-data handling | Rules in place, a deletion request rehearsed end to end |
+| 9 | Ranger, personal-data handling | Rules in place, a deletion request rehearsed end to end |
 | 10 | Restore rehearsal, game day at peak load | [Go-live checklist](#go-live-checklist) complete |
 
 ## Go-live checklist

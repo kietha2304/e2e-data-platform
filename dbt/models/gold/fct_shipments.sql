@@ -1,4 +1,10 @@
-{{ config(partition_by=['months(ship_date)']) }}
+{{ config(materialized='incremental', incremental_strategy='insert_overwrite', on_schema_change='append_new_columns', partition_by=['months(ship_date)']) }}
+{% set first_month = first_month_to_replace(
+    [{'fact': 'fct_orders', 'event': 'order_date'},
+     {'silver': 'shipments', 'event': 'created_at'},
+     {'silver': 'shipment_tracking_events', 'through': 'shipments', 'key': 'shipment_id', 'event': 'created_at'}],
+    reference=['markets', 'logistics_channels']
+) %}
 
 -- One row per parcel.
 WITH scans AS (
@@ -7,6 +13,7 @@ WITH scans AS (
         COUNT(*) AS scans,
         COUNT_IF(event_code = 'delivery_attempt_failed') AS failed_attempts
     FROM {{ ref('stg_marketplace__shipment_tracking_events') }}
+    {{ events_from(first_month, 'event_at') }}
     GROUP BY shipment_id
 )
 
@@ -40,10 +47,13 @@ SELECT
     o.is_late_shipment,
     ROUND((UNIX_TIMESTAMP(s.delivered_at) - UNIX_TIMESTAMP(s.picked_up_at)) / 86400, 2) AS days_in_transit,
     -- Against the slowest delivery the service promises.
-    (UNIX_TIMESTAMP(s.delivered_at) - UNIX_TIMESTAMP(s.picked_up_at)) / 86400 <= c.max_days AS is_on_time
+    (UNIX_TIMESTAMP(s.delivered_at) - UNIX_TIMESTAMP(s.picked_up_at)) / 86400 <= c.max_days AS is_on_time,
+    CURRENT_TIMESTAMP() AS _refreshed_at
 FROM {{ ref('stg_marketplace__shipments') }} AS s
 INNER JOIN {{ ref('fct_orders') }} AS o ON o.order_id = s.order_id
 INNER JOIN {{ ref('stg_marketplace__markets') }} AS m ON m.market_code = o.market_code
 LEFT JOIN {{ ref('stg_marketplace__logistics_channels') }} AS c ON c.logistics_channel_id = s.logistics_channel_id
 LEFT JOIN scans AS n ON n.shipment_id = s.shipment_id
-ORDER BY CAST(DATE_TRUNC('month', CAST(FROM_UTC_TIMESTAMP(s.created_at, m.timezone) AS DATE)) AS DATE), o.market_code, o.shop_id, CAST(FROM_UTC_TIMESTAMP(s.created_at, m.timezone) AS DATE)
+{{ events_from(first_month, 's.created_at') }}
+{{ months_from(first_month, 'CAST(FROM_UTC_TIMESTAMP(s.created_at, m.timezone) AS DATE)', prefix='AND') }}
+ORDER BY TRUNC(ship_date, 'MM'), o.market_code, o.shop_id, ship_date

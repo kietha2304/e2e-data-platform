@@ -34,18 +34,19 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
     # LocalExecutor starts this many worker processes at boot (default 32).
-    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__CORE__PARALLELISM: "6"
     AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
-    AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "60"
-    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "60"
+    # Look for changed DAG files every five minutes. Every minute kept a quarter
+    # of a CPU core busy around the clock.
+    AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "300"
+    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "300"
+    # After a change to the dbt project, the next read of transform.py lists the
+    # models of both its DAGs again. On a busy machine that takes longer than the
+    # default 30 seconds, and a file that runs out of time loses its DAGs.
+    AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT: "120"
+    AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "180"
     # --- Connections --------------------------------------------------------
     AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "spark://spark-master", "port": 7077, "extra": {"deploy-mode": "client"}}'
-    AIRFLOW_CONN_DATAHUB_REST_DEFAULT: '{"conn_type": "datahub-rest", "host": "http://datahub-gms:8080"}'
-    # The DataHub plugin reports every task run. Turn it off when the datahub
-    # profile is not running.
-    AIRFLOW__DATAHUB__ENABLED: ${DATAHUB_LINEAGE_ENABLED}
-    # Airflow assets are only used here to trigger DAGs; they are not datasets.
-    AIRFLOW__DATAHUB__CAPTURE_AIRFLOW_ASSETS: "false"
     # --- What the jobs need (read by Spark jobs, dbt and connector.py) --------
     POLARIS_CATALOG: ${POLARIS_CATALOG}
     POLARIS_CREDENTIAL: ${POLARIS_ENGINE_CLIENT_ID}:${POLARIS_ENGINE_CLIENT_SECRET}
@@ -54,9 +55,6 @@ x-airflow-common: &airflow-common
     MARKETPLACE_DB_PASSWORD: ${INGEST_DB_PASSWORD}
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     KAFKA_CONNECT_URL: http://kafka-connect:8083
-    # DataHub ingestion (recipes in datahub/recipes)
-    DATAHUB_GMS_URL: http://datahub-gms:8080
-    POLARIS_READER_CREDENTIAL: ${POLARIS_READER_CLIENT_ID}:${POLARIS_READER_CLIENT_SECRET}
     MARKETPLACE_DB_NAME: ${PROD_PG_DB}
     # dbt
     DBT_PROFILES_DIR: /opt/platform/dbt
@@ -69,7 +67,6 @@ x-airflow-common: &airflow-common
     - ../spark/jobs:/opt/platform/spark/jobs:ro
     - ../ingestion:/opt/platform/ingestion:ro
     - ../dbt:/opt/platform/dbt:ro
-    - ../datahub:/opt/platform/datahub:ro
     - spark-checkpoints:/opt/platform/state/checkpoints
     - dbt-state:/opt/platform/state/dbt
   logging: *logging
@@ -94,7 +91,7 @@ services:
         airflow db migrate
         airflow users create --role Admin --username "$$ADMIN_USER" --password "$$ADMIN_PASSWORD" \
           --firstname Platform --lastname Admin --email admin@example.com || true
-        airflow pools set spark 1 "Spark jobs and dbt runs. One slot, so they never overlap."
+        airflow pools set spark 5 "A dbt task takes one slot, a Spark job all of them (SPARK_POOL_SLOTS in airflow/dags/platform_tasks.py)."
 
   airflow-apiserver:
     <<: *airflow-common
@@ -131,7 +128,7 @@ services:
       timeout: 10s
       retries: 5
       start_period: 60s
-    mem_limit: 2560m
+    mem_limit: 3584m
 
   airflow-dag-processor:
     <<: *airflow-common
@@ -154,5 +151,5 @@ volumes:
   airflow-logs:
   # Shared with kyuubi; see compose/lakehouse.yml.
   spark-checkpoints:
-  # dbt build output: target/ (manifest and catalog, read by DataHub) and logs.
+  # dbt's logs and the results of the nightly checks.
   dbt-state:

@@ -6,7 +6,7 @@
 #
 #   --target spark     Spark master and worker
 #   --target kyuubi    The SQL endpoint: Kyuubi on top of the Spark image
-#   --target airflow   Airflow, with spark-submit, dbt and the DataHub CLI
+#   --target airflow   Airflow, with spark-submit and dbt
 
 ARG SPARK_VERSION=4.1.4
 ARG AIRFLOW_VERSION=3.4.0
@@ -74,7 +74,6 @@ ENTRYPOINT ["tini", "--"]
 FROM apache/airflow:${AIRFLOW_VERSION}-python${PYTHON_VERSION} AS airflow
 ARG AIRFLOW_VERSION
 ARG PYTHON_VERSION
-ARG DATAHUB_CLI_VERSION=1.9.0
 # Cosmos turns each dbt model and test into its own Airflow task.
 ARG COSMOS_VERSION=1.16.0
 ARG DBT_CORE_VERSION=1.12.7
@@ -90,33 +89,23 @@ ENV JAVA_HOME=/opt/java/openjdk \
     PATH=/opt/spark/bin:/opt/java/openjdk/bin:$PATH
 USER airflow
 
-# Airflow's own environment: the Spark provider (spark-submit operator), the
-# DataHub plugin and Cosmos, held to the versions Airflow tests against.
-#
-# Two pins are dropped because the DataHub client needs other versions:
-#   Deprecated  Airflow's list has 3.x, DataHub requires < 2. Airflow itself only
-#               needs >= 1.2.13, so pip picks a 1.x release that satisfies both.
-#   sqlglot     Not installed in the Airflow image; DataHub pins its own version.
-# Re-check both when upgrading Airflow or DataHub.
+# Airflow's own environment: the Spark provider (spark-submit operator) and
+# Cosmos, held to the versions Airflow tests against.
 RUN curl -fsSL "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt" \
-      | grep -viE '^(deprecated|sqlglot)==' > /tmp/constraints.txt \
+      -o /tmp/constraints.txt \
  && pip install --no-cache-dir \
       "apache-airflow==${AIRFLOW_VERSION}" \
       apache-airflow-providers-apache-spark \
-      "acryl-datahub-airflow-plugin==${DATAHUB_CLI_VERSION}" \
       "astronomer-cosmos==${COSMOS_VERSION}" \
       --constraint /tmp/constraints.txt \
  && rm /tmp/constraints.txt \
  && pip check
 
-# dbt and the DataHub CLI each get their own virtualenv, so their dependencies
-# cannot conflict with Airflow's. DAGs call them by full path.
+# dbt gets its own virtualenv, so its dependencies cannot conflict with
+# Airflow's. DAGs call it by full path.
 RUN python -m venv /opt/venvs/dbt \
  && uv pip install --no-cache --python /opt/venvs/dbt/bin/python \
       "dbt-core==${DBT_CORE_VERSION}" "dbt-spark[PyHive]==${DBT_SPARK_VERSION}"
-RUN python -m venv /opt/venvs/datahub \
- && uv pip install --no-cache --python /opt/venvs/datahub/bin/python \
-      "acryl-datahub[datahub-rest,postgres,iceberg,dbt,kafka]==${DATAHUB_CLI_VERSION}"
 
 # ---------------------------------------------------------------------------
 # Kyuubi image: the SQL endpoint that dbt and SQL clients connect to.

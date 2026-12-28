@@ -10,6 +10,6 @@ edp:
       port: "{{ env_var('DBT_SPARK_PORT', '10009') | int }}"
       user: dbt
       schema: gold
-      threads: 2
+      threads: 4
       connect_retries: 3
       connect_timeout: 30

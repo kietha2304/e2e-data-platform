@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My shopping</title>
+  <!-- No icon file: an empty one stops the browser asking for /favicon.ico. -->
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css?v=6">
+  <!-- Before the first paint, so a folded sidebar does not open and shut on every load. -->
+  <script>try { if (localStorage.getItem('sidebar') === 'folded') document.documentElement.classList.add('is-folded'); } catch (error) { /* no storage: open */ }</script>
+  <!-- The only thing loaded from outside. Pinned and checked against its
+       hash; if it cannot be loaded the charts fall back to their tables. -->
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"
+          integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ"
+          crossorigin="anonymous"></script>
+  <script defer src="/static/common.js?v=5"></script>
+  <script defer src="/static/buyer.js?v=1"></script>
+</head>
+<body>
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <a class="brand" href="/" title="All pages">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8h12l1 12H5zM9 8a3 3 0 0 1 6 0"/></svg>
+        <span class="brand-name">My shopping</span>
+      </a>
+      <button type="button" id="sidebar-toggle" class="icon-button" aria-controls="sidebar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM9.5 5v14"/></svg>
+      </button>
+    </div>
+    <div class="picker">
+      <label for="picker-input">Log in as</label>
+      <div class="picker-field">
+        <input id="picker-input" type="search" placeholder="Buyer number" autocomplete="off" spellcheck="false"
+               role="combobox" aria-expanded="false" aria-controls="picker-results" aria-autocomplete="list">
+        <ul id="picker-results" class="picker-results" role="listbox" hidden></ul>
+      </div>
+    </div>
+    <nav id="tabs" class="tabs" aria-label="Sections"></nav>
+    <p class="demo-note">Demo without a login. The buyer number stands in for signing in, and anyone can open any buyer. The page shows no name, address or contact details.</p>
+  </aside>
+
+  <div class="content">
+    <main id="chooser" class="chooser" hidden>
+      <h1>Choose a buyer</h1>
+      <p id="chooser-message" class="muted"></p>
+      <ul id="chooser-list" class="chooser-list"></ul>
+    </main>
+    <div id="dashboard" hidden>
+      <header class="page-head">
+        <div class="page-title">
+          <p id="who" class="muted"></p>
+          <h1 id="tab-title"></h1>
+        </div>
+        <p class="page-caption"><span id="period-caption"></span></p>
+      </header>
+      <main>
+        <div id="cards" class="cards"></div>
+      </main>
+    </div>
+
+    <footer class="page-footer">
+      <details id="query-details">
+        <summary id="query-summary">No queries yet.</summary>
+        <div class="table-scroll">
+          <table class="data-table" id="query-table"></table>
+        </div>
+      </details>
+    </footer>
+  </div>
+</body>
+</html>

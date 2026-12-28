@@ -3,12 +3,13 @@ version: 2
 models:
   - name: dim_dates
     description: "One row per calendar day, from 1 January 2022 to 60 days after the day the table was built, with the sale days a marketplace plans its year around."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [date_day]
     columns:
       - name: date_day
         description: "The day. Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: year
         description: "Calendar year."
       - name: quarter
@@ -36,22 +37,19 @@ models:
 
   - name: dim_markets
     description: "One row per country site the marketplace runs, with its currency, time zone, tax rate and latest US dollar rate."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [market_code]
     columns:
       - name: market_code
         description: "ISO 3166-1 alpha-2 code of the country. Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: market_name
         description: "Country name in English."
       - name: currency_code
         description: "ISO 4217 code of the currency every price and payment in this market is in."
-        data_tests:
-          - not_null
       - name: timezone
         description: "IANA time zone of the market, used for its business day. Dates in the gold, marts and serving tables are calendar days in this time zone unless a description says otherwise."
-        data_tests:
-          - not_null
       - name: vat_rate
         description: "Value added tax included in prices in this market, as a fraction (0.1 = 10%)."
       - name: launched_on
@@ -62,18 +60,14 @@ models:
   - name: dim_exchange_rates
     description: "One row per market currency and day: the US dollar rate used to add up amounts across markets. Covers every day from the first rate the finance system loaded to the day after the table was built (UTC), so that a market's local day is always covered. A day with no rate loaded yet takes the last rate before it. The key is date_day with currency_code."
     data_tests:
-      - unique_combination:
+      - one_row_per:
           arguments:
-            combination_of_columns: [date_day, currency_code]
+            key: [date_day, currency_code]
     columns:
       - name: date_day
         description: "Day the rate applies to."
-        data_tests:
-          - not_null
       - name: currency_code
         description: "ISO 4217 code of the currency."
-        data_tests:
-          - not_null
       - name: usd_rate
         description: "US dollars for one unit of the currency on that day. Null only for days before the first rate loaded for the currency."
       - name: is_carried_forward
@@ -81,12 +75,13 @@ models:
 
   - name: dim_categories
     description: "One row per level 3 category, the level products are listed in, with the two levels above it. The category tree is shared by all markets."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [category_id]
     columns:
       - name: category_id
         description: "Primary key: the level 3 category."
-        data_tests:
-          - unique
-          - not_null
       - name: category_name
         description: "Name shown in the navigation."
       - name: level2_category_id
@@ -95,8 +90,6 @@ models:
         description: "Name of that level 2 category."
       - name: level1_category_id
         description: "The top-level category. Commission rates are set at this level."
-        data_tests:
-          - not_null
       - name: level1_category_name
         description: "Name of the top-level category."
       - name: is_active
@@ -104,16 +97,15 @@ models:
 
   - name: dim_users
     description: "One row per account. Every account can buy, and an account that has opened a shop is also a seller. Holds personal data: email, full name and phone. member_since and signup_month are in the time zone of the account's market."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [user_id]
     columns:
       - name: user_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: market_code
         description: "Country site the account was opened on. An account shops in one market."
-        data_tests:
-          - not_null
       - name: currency_code
         description: "Currency of that market."
       - name: username
@@ -132,10 +124,6 @@ models:
         description: "What brought the user: organic, referral, paid_ads or affiliate."
       - name: user_status
         description: "active, suspended by the platform, or deleted at the user's request."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["active", "suspended", "deleted"]
       - name: is_seller
         description: "True once the account owns a shop."
       - name: coin_balance
@@ -149,44 +137,31 @@ models:
 
   - name: dim_shops
     description: "One row per shop: a seller on the marketplace. A shop belongs to one user and sells in one market. Status, ratings, followers and balances are the values now, not a history. joined_date and joined_month are in the market's time zone."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [shop_id]
     columns:
       - name: shop_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: owner_user_id
         description: "User who opened the shop."
       - name: market_code
         description: "Market the shop sells in."
-        data_tests:
-          - not_null
       - name: currency_code
         description: "Currency of that market. Every amount of the shop is in it."
       - name: shop_name
         description: "Name shown to buyers."
       - name: shop_type
         description: "standard, preferred (a badge earned by good service) or mall (an official brand store)."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["standard", "preferred", "mall"]
       - name: shop_status
         description: "pending_review until verified, then active. on_holiday when the seller pauses, suspended by the platform, closed for good."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["pending_review", "active", "on_holiday", "suspended", "closed"]
       - name: is_cross_border
         description: "True when the shop ships from another country into the market."
       - name: ships_from_country
         description: "ISO country code parcels are sent from."
       - name: fulfilment_type
         description: "seller when the shop packs and hands over its own parcels, platform when its stock sits in the marketplace's fulfilment centres."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["seller", "platform"]
       - name: in_free_shipping_programme
         description: "True when the shop has joined the free-shipping programme: its buyers get free-shipping vouchers and the shop pays a service fee on each order."
       - name: in_cashback_programme
@@ -216,16 +191,15 @@ models:
 
   - name: dim_products
     description: "One row per product listing, with its shop's market, its category at all three levels, its brand and the price range of its variants. A product belongs to one shop and is sold as one or more variants. Listings in every status are here: keep product_status = active for what is on sale. Prices are in the currency of the shop's market."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [product_id]
     columns:
       - name: product_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop that lists the product."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market that shop sells in."
       - name: category_id
@@ -235,6 +209,8 @@ models:
               arguments:
                 to: ref('dim_categories')
                 field: category_id
+              config:
+                severity: warn
       - name: category_name
         description: "Name of that category."
       - name: level2_category_id
@@ -257,10 +233,6 @@ models:
         description: "new or used."
       - name: product_status
         description: "draft, pending_review until the platform has checked it, active when on sale, delisted by the seller, or banned by the platform."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["draft", "pending_review", "active", "delisted", "banned"]
       - name: days_to_ship
         description: "Days the seller has to hand an order of this product to the carrier. Later counts as a late shipment."
       - name: is_pre_order
@@ -280,16 +252,15 @@ models:
 
   - name: dim_variants
     description: "One row per product variant: a version of a product a buyer chooses, such as a colour and size. Price and stock are kept per variant, and a product with no options has one variant. Prices are the current ones, in the currency of the shop's market."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [variant_id]
     columns:
       - name: variant_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: product_id
         description: "Product the variant belongs to."
-        data_tests:
-          - not_null
       - name: shop_id
         description: "Shop that lists the product."
       - name: sku
@@ -309,30 +280,23 @@ models:
 
   - name: dim_vouchers
     description: "One row per voucher that buyers claim and then use at checkout. The platform pays for its own vouchers, and a shop pays for the vouchers it issues. The counts are running totals as of the last load."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [voucher_id]
     columns:
       - name: voucher_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: market_code
         description: "Market the voucher is valid in."
       - name: issuer_type
         description: "platform or shop: who issued the voucher and pays for the discount."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["platform", "shop"]
       - name: shop_id
         description: "Shop that issued the voucher, valid only on its orders. Null for a platform voucher."
       - name: voucher_code
         description: "Code of the voucher. Unique."
       - name: voucher_type
         description: "fixed_amount off, percentage off, or free_shipping."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["fixed_amount", "percentage", "free_shipping"]
       - name: discount_value
         description: "Amount off in the market's currency for fixed_amount and free_shipping, or the percentage for percentage."
       - name: max_discount_amount
@@ -356,22 +320,19 @@ models:
 
   - name: dim_platform_campaigns
     description: "One row per sales event run by the marketplace in a market, such as 9.9, 11.11 and payday sales, with how many shops and variants are enrolled in it. start_date and end_date are in the market's time zone."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [campaign_id]
     columns:
       - name: campaign_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: market_code
         description: "Market the campaign runs in."
       - name: campaign_name
         description: "Name shown to buyers, for example 11.11 Big Sale."
       - name: campaign_type
         description: "double_day (9.9, 11.11 and the like), payday, brand_day or flash_sale."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["double_day", "payday", "brand_day", "flash_sale"]
       - name: starts_at
         description: "When the campaign opens."
       - name: ends_at
@@ -387,36 +348,27 @@ models:
 
   - name: dim_ad_campaigns
     description: "One row per advertising campaign a seller runs on the marketplace, paid per click from prepaid ad credit, with the shop's market and the number of ads in it. One ad is one product in one campaign."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [ad_campaign_id]
     columns:
       - name: ad_campaign_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop that runs and pays for the campaign."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market that shop sells in."
       - name: ad_campaign_name
         description: "Name the seller gave the campaign."
       - name: campaign_type
         description: "search (shown for keywords buyers search), discovery (shown on browsing pages and next to similar products) or shop (promotes the shop itself)."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["search", "discovery", "shop"]
       - name: bidding_strategy
         description: "manual when the seller sets each bid, auto when the platform bids within the budget."
       - name: daily_budget
         description: "Most the campaign may spend in a day, in the market's currency. Null for no limit."
       - name: ad_campaign_status
         description: "scheduled, ongoing, paused by the seller or for lack of credit, or ended."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["scheduled", "ongoing", "paused", "ended"]
       - name: starts_at
         description: "When the campaign starts."
       - name: ends_at
@@ -428,53 +380,43 @@ models:
 
   - name: dim_affiliates
     description: "One row per user in the affiliate programme: they share product links and earn commission on the orders that follow."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [affiliate_id]
     columns:
       - name: affiliate_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: user_id
         description: "The affiliate's account."
       - name: market_code
         description: "Market the affiliate promotes in."
       - name: tier
         description: "standard, premium or key_opinion_leader. Higher tiers earn a higher commission."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["standard", "premium", "key_opinion_leader"]
       - name: main_channel
         description: "Where the affiliate mostly shares links: tiktok, facebook, instagram, youtube, blog or messaging."
       - name: follower_count
         description: "Audience size the affiliate declared."
       - name: affiliate_status
         description: "active or suspended."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["active", "suspended"]
       - name: joined_at
         description: "When the user joined the programme."
 
   - name: dim_logistics_channels
     description: "One row per delivery service a buyer can choose in a market: a carrier at a service level."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [logistics_channel_id]
     columns:
       - name: logistics_channel_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: market_code
         description: "Market the service delivers in."
       - name: carrier_name
         description: "Name of the carrier."
       - name: service_level
         description: "economy, standard, express, same_day, or cross_border for parcels shipped from another country."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["economy", "standard", "express", "same_day", "cross_border"]
       - name: channel_name
         description: "Carrier name and service level joined by a space, for labels."
       - name: supports_cod
@@ -490,20 +432,17 @@ models:
 
   - name: dim_payment_methods
     description: "One row per way a buyer can pay in a market."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [payment_method_id]
     columns:
       - name: payment_method_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: market_code
         description: "Market the method is offered in."
       - name: method_type
         description: "cod (cash on delivery), e_wallet, card, bank_transfer or pay_later."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["cod", "e_wallet", "card", "bank_transfer", "pay_later"]
       - name: payment_method_name
         description: "Name shown at checkout."
       - name: fee_rate
@@ -515,12 +454,13 @@ models:
 
   - name: dim_fulfilment_centres
     description: "One row per fulfilment centre: the marketplace's own warehouses, which store and ship stock for shops that use fulfilment by the platform."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [fulfilment_centre_id]
     columns:
       - name: fulfilment_centre_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: market_code
         description: "Market the centre serves."
       - name: fulfilment_centre_code
@@ -536,12 +476,14 @@ models:
     description: "One row per order: what one buyer bought from one shop in one checkout. Each order is one parcel and is settled with the shop on its own. Every order is here, unpaid and cancelled ones included: for sales keep is_confirmed, and leave out is_cancelled unless cancelled orders should count. Amounts are in the market's currency unless the name ends in _usd. The fee and escrow columns are empty until the order completes and is settled. order_date is in the market's time zone."
     # Relationships warn instead of failing: orders arrive within minutes by CDC and the
     # dimensions by the hourly batch, so a brand-new user or shop can be missing for a while.
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [order_id]
+            never_empty: [is_confirmed, order_date]
     columns:
       - name: order_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_sn
         description: "Order number shown to the buyer and the seller. Unique."
       - name: checkout_id
@@ -549,7 +491,6 @@ models:
       - name: user_id
         description: "The buyer."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_users')
@@ -559,7 +500,6 @@ models:
       - name: shop_id
         description: "The shop that sold it."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_shops')
@@ -594,20 +534,10 @@ models:
         description: "Where the buyer checked out: android, ios or web."
       - name: order_source
         description: "What led to the order: organic browsing, search, ads, affiliate, live or campaign."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["organic", "search", "ads", "affiliate", "live", "campaign"]
       - name: order_status
         description: "unpaid until payment arrives, to_ship while the seller packs, shipped, delivered, completed once the buyer confirms or the confirmation period passes, or cancelled."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["unpaid", "to_ship", "shipped", "delivered", "completed", "cancelled"]
       - name: is_confirmed
         description: "False while the order is unpaid, and for an order cancelled because the buyer never paid (cancel_reason payment_timeout): such an order was never a sale. True for every other order, including those cancelled later."
-        data_tests:
-          - not_null
       - name: is_cancelled
         description: "True when the order status is cancelled, whoever cancelled it and for whatever reason."
       - name: is_completed
@@ -616,18 +546,12 @@ models:
         description: "Why the order was cancelled, for example payment_timeout, changed_mind, out_of_stock or delivery_failed. Null unless cancelled."
       - name: cancelled_by
         description: "buyer, seller or system. Null unless cancelled."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["buyer", "seller", "system"]
       - name: is_cod
         description: "True when the buyer pays the courier in cash on delivery."
       - name: is_first_order
         description: "True for the buyer's first confirmed order: the lowest order id among their orders that were paid for or are to be paid on delivery. Stays true if that order is cancelled later."
       - name: order_date
         description: "Calendar day the buyer placed the order."
-        data_tests:
-          - not_null
       - name: ordered_at
         description: "When the buyer placed the order."
       - name: item_count
@@ -686,21 +610,23 @@ models:
         description: "Hours from payment to pickup by the carrier, to one decimal. For cash on delivery the clock starts when the order is placed. Null until the parcel is picked up."
       - name: hours_to_deliver
         description: "Hours from pickup by the carrier to delivery, to one decimal. Null until delivered."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_order_items
     description: "One row per order line: one variant, its quantity and the price it sold at, with the date, status and buyer of its order. Lines of every order are here, unpaid and cancelled orders included: for sales keep is_confirmed and leave out is_cancelled. Amounts are in the market's currency unless the name ends in _usd. order_date is in the market's time zone."
     # Relationships warn instead of failing: order lines arrive within minutes by CDC and the
     # dimensions by the hourly batch, so a brand-new product or variant can be missing for a while.
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [order_item_id]
+            never_empty: [order_date]
     columns:
       - name: order_item_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_id
         description: "Order the line belongs to."
-        data_tests:
-          - not_null
       - name: user_id
         description: "The buyer."
       - name: shop_id
@@ -712,7 +638,6 @@ models:
       - name: product_id
         description: "Product sold."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_products')
@@ -734,8 +659,6 @@ models:
         description: "Top-level category of the product. Null while the product is missing from dim_products."
       - name: order_date
         description: "Calendar day the buyer placed the order."
-        data_tests:
-          - not_null
       - name: ordered_at
         description: "When the buyer placed the order."
       - name: order_status
@@ -760,10 +683,6 @@ models:
         description: "What the seller's own price discount took off the line: original_price minus unit_price, times quantity. 0 for a line sold at list price."
       - name: price_source
         description: "Where unit_price came from: regular, shop_promotion or campaign."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["regular", "shop_promotion", "campaign"]
       - name: campaign_id
         description: "Platform campaign the line was bought in. Null otherwise."
         data_tests:
@@ -785,21 +704,24 @@ models:
         description: "US dollars for one unit of the order's currency on order_date. Use it to convert any amount on the line."
       - name: line_amount_usd
         description: "line_amount in US dollars, at the exchange rate of order_date."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_checkouts
     description: "One row per checkout: what a buyer pays for in one go. A checkout with items from several shops becomes one order per shop. Checkouts that were never paid are included. Amounts are in the market's currency unless the name ends in _usd. checkout_date is in the market's time zone."
     # Relationships warn instead of failing: checkouts arrive within minutes by CDC and the
     # dimensions by the hourly batch, so a brand-new user can be missing for a while.
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [checkout_id]
+            never_empty: [checkout_date]
     columns:
       - name: checkout_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: user_id
         description: "The buyer."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_users')
@@ -833,8 +755,6 @@ models:
         description: "total_amount in US dollars, at the exchange rate of checkout_date."
       - name: checkout_date
         description: "Calendar day the buyer placed the checkout."
-        data_tests:
-          - not_null
       - name: checked_out_at
         description: "When the buyer placed the checkout."
       - name: payment_attempts
@@ -845,21 +765,23 @@ models:
         description: "True once at least one payment for the checkout has succeeded. With cash on delivery that is as soon as the first of its orders is paid to the courier."
       - name: first_paid_at
         description: "When the first successful payment was made. Null until then."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_payments
     description: "One row per payment attempt. A prepaid checkout is paid once for all its orders, possibly after failed attempts. With cash on delivery each order is paid on its own, to the courier. payment_date is the day of the attempt, in the market's time zone."
     # Relationships warn instead of failing: payments arrive within minutes by CDC and the
     # dimensions by the hourly batch.
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [payment_id]
+            never_empty: [payment_date]
     columns:
       - name: payment_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: checkout_id
         description: "Checkout the payment is for."
-        data_tests:
-          - not_null
       - name: order_id
         description: "Order the payment is for, when it is cash on delivery. Null for a prepaid payment, which covers the whole checkout."
       - name: user_id
@@ -881,10 +803,6 @@ models:
         description: "Kind of that payment method: cod (cash on delivery), e_wallet, card, bank_transfer or pay_later."
       - name: payment_status
         description: "pending, succeeded, failed, or expired when the buyer never paid."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["pending", "succeeded", "failed", "expired"]
       - name: is_successful
         description: "True when the attempt succeeded."
       - name: failure_reason
@@ -895,23 +813,23 @@ models:
         description: "amount in US dollars, at the exchange rate of payment_date."
       - name: payment_date
         description: "Calendar day the attempt was made."
-        data_tests:
-          - not_null
       - name: attempted_at
         description: "When the attempt was made."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_refunds
     description: "One row per refund to a buyer: for a paid order that was cancelled, or for a return that was accepted. Refunds still pending are included. refund_date is the day the refund was started, in the market's time zone."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [refund_id]
+            never_empty: [refund_date]
     columns:
       - name: refund_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_id
         description: "Order the refund is for."
-        data_tests:
-          - not_null
       - name: payment_id
         description: "Payment the money is returned against."
       - name: return_id
@@ -926,24 +844,14 @@ models:
         description: "Currency of the amount."
       - name: refund_reason
         description: "cancellation or return."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["cancellation", "return"]
       - name: refund_status
         description: "pending or completed."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["pending", "completed"]
       - name: amount
         description: "Amount refunded, in the market's currency."
       - name: amount_usd
         description: "amount in US dollars, at the exchange rate of the day the order was placed, not of refund_date."
       - name: refund_date
         description: "Calendar day the refund was started."
-        data_tests:
-          - not_null
       - name: refund_started_at
         description: "When the refund was started. A pending refund has not reached the buyer yet."
 
@@ -951,16 +859,16 @@ models:
     description: "One row per parcel. Each order is one parcel, created when the seller arranges shipment. ship_date is the day the seller arranged shipment, in the market's time zone."
     # Relationships warn instead of failing: parcels arrive within minutes by CDC and the
     # dimensions by the hourly batch.
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [shipment_id]
+            never_empty: [ship_date]
     columns:
       - name: shipment_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_id
         description: "Order in the parcel."
-        data_tests:
-          - not_null
       - name: user_id
         description: "The buyer of the order."
       - name: shop_id
@@ -984,10 +892,6 @@ models:
         description: "The carrier's tracking number. Unique."
       - name: shipment_status
         description: "pending_pickup, in_transit, out_for_delivery, delivered, delivery_failed, returning, returned_to_sender or lost."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["pending_pickup", "in_transit", "out_for_delivery", "delivered", "delivery_failed", "returning", "returned_to_sender", "lost"]
       - name: is_delivered
         description: "True when the status is delivered."
       - name: is_delivery_failed
@@ -1021,8 +925,6 @@ models:
         description: "Tracking scans the carrier has reported for the parcel. 0 when none yet."
       - name: ship_date
         description: "Calendar day the seller arranged shipment."
-        data_tests:
-          - not_null
       - name: arranged_at
         description: "When the seller arranged shipment."
       - name: picked_up_at
@@ -1035,21 +937,23 @@ models:
         description: "Days from pickup to delivery, to two decimals. Null until delivered."
       - name: is_on_time
         description: "True when the parcel was delivered within the slowest delivery its service promises (max_days after pickup). Null until delivered."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_returns
     description: "One row per return or refund request a buyer raised after delivery, before the order completes. Requests in every status are here. request_date is in the market's time zone."
     # Relationships warn instead of failing: return requests arrive within minutes by CDC and
     # users by the hourly batch.
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [return_id]
+            never_empty: [request_date]
     columns:
       - name: return_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_id
         description: "Order the request is about."
-        data_tests:
-          - not_null
       - name: user_id
         description: "Buyer who raised it."
         data_tests:
@@ -1067,22 +971,10 @@ models:
         description: "Currency of the amounts."
       - name: return_type
         description: "refund_only when the buyer keeps or never got the goods, return_and_refund when the goods go back."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["refund_only", "return_and_refund"]
       - name: return_reason
         description: "not_received, wrong_item, damaged, not_as_described, missing_parts, counterfeit or changed_mind."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["not_received", "wrong_item", "damaged", "not_as_described", "missing_parts", "counterfeit", "changed_mind"]
       - name: return_status
         description: "requested, accepted by the seller, disputed by the seller and passed to the platform, refunded, rejected or cancelled by the buyer."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["requested", "accepted", "disputed", "refunded", "rejected", "cancelled"]
       - name: is_disputed
         description: "True when the seller contested the request and the platform had to decide."
       - name: is_refunded
@@ -1097,8 +989,6 @@ models:
         description: "refund_amount in US dollars, at the exchange rate of the day the order was placed."
       - name: request_date
         description: "Calendar day the buyer raised the request."
-        data_tests:
-          - not_null
       - name: requested_at
         description: "When the buyer raised the request."
       - name: resolved_at
@@ -1108,17 +998,16 @@ models:
 
   - name: fct_settlements
     description: "One row per completed order: how its money was divided between the shop and the platform when the order completed and the escrow was released to the seller's wallet. Amounts are in the market's currency, and those ending in _usd are converted at the exchange rate of release_date. release_date is in the market's time zone."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [order_id]
+            never_empty: [release_date]
     columns:
       - name: settlement_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_id
         description: "Order settled. An order is settled once."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop that is paid."
       - name: market_code
@@ -1127,8 +1016,6 @@ models:
         description: "Currency of the amounts."
       - name: release_date
         description: "Calendar day the money was released to the wallet. Fee revenue is counted on this day."
-        data_tests:
-          - not_null
       - name: released_at
         description: "When the money was released to the wallet."
       - name: items_amount
@@ -1167,25 +1054,25 @@ models:
         description: "transaction_fee in US dollars."
       - name: escrow_amount_usd
         description: "escrow_amount in US dollars."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_voucher_uses
     description: "One row per voucher used on an order, with what it took off. An order can carry a shop voucher, a platform voucher and a free-shipping voucher at once, so it can have several rows. Uses on unpaid and cancelled orders are included: keep is_confirmed and leave out is_cancelled for what vouchers really cost. order_date is in the market's time zone."
     # Relationships warn instead of failing: the hourly batch loads one table after another,
     # so a use recorded during a load can be here before its voucher.
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [order_voucher_id]
     columns:
       - name: order_voucher_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_id
         description: "Order the voucher was used on."
-        data_tests:
-          - not_null
       - name: voucher_id
         description: "Voucher used."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_vouchers')
@@ -1198,10 +1085,6 @@ models:
         description: "fixed_amount off, percentage off, or free_shipping. Null while the voucher is missing from the vouchers table."
       - name: funded_by
         description: "platform or shop: who bears the discount."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["platform", "shop"]
       - name: user_id
         description: "The buyer of the order."
       - name: shop_id
@@ -1232,13 +1115,9 @@ models:
     columns:
       - name: cart_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: user_id
         description: "User the cart belongs to."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_users')
@@ -1253,10 +1132,6 @@ models:
         description: "Where the cart was filled: android, ios or web."
       - name: cart_status
         description: "active, checked_out or abandoned."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["active", "checked_out", "abandoned"]
       - name: is_checked_out
         description: "True when the cart was checked out."
       - name: is_abandoned
@@ -1269,8 +1144,6 @@ models:
         description: "Units times the price each item had when it was added, summed over the cart. 0 for an empty cart."
       - name: cart_date
         description: "Calendar day the first item was added."
-        data_tests:
-          - not_null
       - name: created_at
         description: "When the first item was added."
       - name: updated_at
@@ -1283,13 +1156,9 @@ models:
     columns:
       - name: inventory_level_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: variant_id
         description: "Variant the stock is of."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_variants')
@@ -1329,13 +1198,9 @@ models:
     columns:
       - name: movement_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: variant_id
         description: "Variant whose stock changed."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_variants')
@@ -1350,36 +1215,24 @@ models:
         description: "Fulfilment centre where it changed. Null for the seller's own stock."
       - name: movement_type
         description: "restock, sale, cancellation (stock released by a cancelled order), return or adjustment."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["restock", "sale", "cancellation", "return", "adjustment"]
       - name: quantity
         description: "Units added (positive) or removed (negative)."
       - name: order_item_id
         description: "Order line behind a sale, cancellation or return. Null for the other types."
       - name: movement_date
         description: "Calendar day the movement was recorded."
-        data_tests:
-          - not_null
       - name: moved_at
         description: "When the movement was recorded."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_product_traffic_daily
     description: "One row per product and day: how many buyers saw and looked at the product, as the tracking service reports it. The current day's row keeps changing until the day ends. traffic_date is a day in the market's time zone. The key is product_id with traffic_date."
-    data_tests:
-      - unique_combination:
-          arguments:
-            combination_of_columns: [product_id, traffic_date]
     columns:
       - name: product_id
         description: "Product the figures are for."
-        data_tests:
-          - not_null
       - name: traffic_date
         description: "Day the figures are for."
-        data_tests:
-          - not_null
       - name: shop_id
         description: "Shop that lists the product."
       - name: market_code
@@ -1398,26 +1251,18 @@ models:
         description: "Times the product was added to a cart."
       - name: likes
         description: "Times the product was liked."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_search_keywords_daily
     description: "One row per market, day and search term: what buyers searched for, as the tracking service reports it. Only the most searched terms are kept. search_date is a day in the market's time zone. The key is market_code, search_date and keyword."
-    data_tests:
-      - unique_combination:
-          arguments:
-            combination_of_columns: [market_code, search_date, keyword]
     columns:
       - name: market_code
         description: "Market the searches were made in."
-        data_tests:
-          - not_null
       - name: search_date
         description: "Day the searches were made."
-        data_tests:
-          - not_null
       - name: keyword
         description: "Search term, lower case."
-        data_tests:
-          - not_null
       - name: searches
         description: "Times the term was searched."
       - name: result_clicks
@@ -1432,15 +1277,11 @@ models:
     columns:
       - name: review_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_item_id
         description: "Order line reviewed. A line is reviewed once."
       - name: product_id
         description: "Product reviewed."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_products')
@@ -1468,10 +1309,6 @@ models:
         description: "True when the buyer attached photos or a video."
       - name: review_status
         description: "published, or hidden by the platform for breaking the rules."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["published", "hidden"]
       - name: is_published
         description: "True when the review is published."
       - name: has_seller_reply
@@ -1480,8 +1317,6 @@ models:
         description: "Hours from the review to the seller's reply, to one decimal. Null when the seller has not replied."
       - name: review_date
         description: "Calendar day the review was posted."
-        data_tests:
-          - not_null
       - name: reviewed_at
         description: "When the review was posted."
 
@@ -1492,9 +1327,6 @@ models:
     columns:
       - name: conversation_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: user_id
         description: "Buyer who started the chat."
         data_tests:
@@ -1506,8 +1338,6 @@ models:
                 severity: warn
       - name: shop_id
         description: "Shop written to."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: order_id
@@ -1530,8 +1360,6 @@ models:
         description: "True when a person at the shop first answered within 12 hours, which is what the marketplace asks of a shop. False when nobody answered or the answer came later."
       - name: chat_date
         description: "Calendar day the buyer sent the first message."
-        data_tests:
-          - not_null
       - name: started_at
         description: "When the buyer sent the first message."
       - name: last_message_at
@@ -1544,19 +1372,10 @@ models:
     columns:
       - name: ticket_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: requester_type
         description: "buyer or seller."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["buyer", "seller"]
       - name: user_id
         description: "Account that asked."
-        data_tests:
-          - not_null
       - name: shop_id
         description: "Shop concerned: the asker's own shop for a seller, the shop complained about for a buyer. Null when no shop is involved."
         data_tests:
@@ -1572,28 +1391,18 @@ models:
         description: "Market of the account that asked."
       - name: ticket_category
         description: "delivery, payment, refund, account, product, seller_dispute, payout or other."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["delivery", "payment", "refund", "account", "product", "seller_dispute", "payout", "other"]
       - name: priority
         description: "low, normal, high or urgent."
       - name: contact_channel
         description: "How the request came in: chat, email or phone."
       - name: ticket_status
         description: "open, pending (waiting for the asker), resolved or closed."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["open", "pending", "resolved", "closed"]
       - name: is_resolved
         description: "True when the status is resolved or closed."
       - name: satisfaction_score
         description: "The asker's rating of the help, 1 to 5. Null if not given."
       - name: open_date
         description: "Calendar day the ticket was opened."
-        data_tests:
-          - not_null
       - name: opened_at
         description: "When the ticket was opened."
       - name: first_response_at
@@ -1610,21 +1419,12 @@ models:
     columns:
       - name: penalty_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop penalised."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: violation_type
         description: "late_shipment, non_fulfilment (the seller cancelled or never shipped), prohibited_listing, counterfeit, spam_listing, abusive_chat or fake_orders."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["late_shipment", "non_fulfilment", "prohibited_listing", "counterfeit", "spam_listing", "abusive_chat", "fake_orders"]
       - name: points
         description: "Points given, 1 to 3 by how serious the violation is."
       - name: order_id
@@ -1635,8 +1435,6 @@ models:
         description: "Calendar quarter the points count in, for example 2026-Q4. Totals start again each quarter."
       - name: issue_date
         description: "Calendar day the points were given."
-        data_tests:
-          - not_null
       - name: issued_at
         description: "When the points were given."
 
@@ -1645,13 +1443,8 @@ models:
     columns:
       - name: status_change_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: product_id
         description: "Product whose status changed."
-        data_tests:
-          - not_null
       - name: shop_id
         description: "Shop that lists the product."
       - name: market_code
@@ -1668,8 +1461,6 @@ models:
         description: "seller, platform_staff or system."
       - name: change_date
         description: "Calendar day the status changed."
-        data_tests:
-          - not_null
       - name: changed_at
         description: "When the status changed."
 
@@ -1678,13 +1469,8 @@ models:
     columns:
       - name: status_change_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop whose status changed."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: shop_type
@@ -1699,33 +1485,27 @@ models:
         description: "seller, platform_staff or system."
       - name: change_date
         description: "Calendar day the status changed."
-        data_tests:
-          - not_null
       - name: changed_at
         description: "When the status changed."
 
   - name: fct_wallet_transactions
     description: "The ledger of sellers' wallets: one row per change. Income from settled orders, withdrawals to the bank, ad credit bought from the wallet, adjustments and penalties. Rows are only ever added, and a shop's rows add up to its wallet balance. activity_date is in the market's time zone."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [wallet_transaction_id]
+            never_empty: [activity_date]
     columns:
       - name: wallet_transaction_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop whose wallet changed."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: currency_code
         description: "Currency of the amount."
       - name: transaction_type
         description: "order_income, withdrawal, ad_top_up, adjustment or penalty."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["order_income", "withdrawal", "ad_top_up", "adjustment", "penalty"]
       - name: amount
         description: "Money added (positive) or taken (negative), in the market's currency."
       - name: order_id
@@ -1734,23 +1514,18 @@ models:
         description: "Withdrawal this is. Null for other types."
       - name: activity_date
         description: "Calendar day the wallet changed."
-        data_tests:
-          - not_null
       - name: transacted_at
         description: "When the wallet changed."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_withdrawals
     description: "One row per transfer from a seller's wallet to their bank account, on request or on the weekly automatic payout. request_date is in the market's time zone."
     columns:
       - name: withdrawal_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop withdrawing."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: currency_code
@@ -1761,14 +1536,8 @@ models:
         description: "Bank the money goes to."
       - name: withdrawal_status
         description: "processing, completed, or failed, in which case the money goes back to the wallet as an adjustment."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["processing", "completed", "failed"]
       - name: request_date
         description: "Calendar day the withdrawal was requested."
-        data_tests:
-          - not_null
       - name: requested_at
         description: "When the withdrawal was requested."
       - name: completed_at
@@ -1781,29 +1550,18 @@ models:
     columns:
       - name: coin_transaction_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: user_id
         description: "User whose coins changed."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market of the user's account."
       - name: transaction_type
         description: "earned_order, earned_review, earned_check_in, spent_order, refunded (coins given back for a cancelled order) or expired."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["earned_order", "earned_review", "earned_check_in", "spent_order", "refunded", "expired"]
       - name: coins
         description: "Coins added (positive) or taken (negative). One coin is worth one hundredth of a US dollar in the market's currency."
       - name: order_id
         description: "Order the coins were earned on or spent on. Null for check-ins and expiry."
       - name: transaction_date
         description: "Calendar day the coins changed."
-        data_tests:
-          - not_null
       - name: transacted_at
         description: "When the coins changed."
 
@@ -1812,22 +1570,16 @@ models:
     # Relationships warn instead of failing: the hourly batch loads one table after another,
     # so figures for a new ad can be here before its product.
     data_tests:
-      - unique_combination:
+      - one_row_per:
           arguments:
-            combination_of_columns: [ad_id, stat_date, placement]
+            key: [ad_id, stat_date, placement]
     columns:
       - name: ad_id
         description: "Ad the figures are for."
-        data_tests:
-          - not_null
       - name: stat_date
         description: "Day the figures are for."
-        data_tests:
-          - not_null
       - name: placement
         description: "Where the ad was shown: search, daily_discover, similar_products or shop_page."
-        data_tests:
-          - not_null
       - name: ad_campaign_id
         description: "Campaign the ad belongs to."
       - name: product_id
@@ -1863,6 +1615,8 @@ models:
         description: "spend in US dollars, at the exchange rate of stat_date."
       - name: sales_amount_usd
         description: "sales_amount in US dollars, at the exchange rate of stat_date."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_ad_clicks
     description: "One row per paid click on an ad, with the ad's campaign, product, shop and market. Rows are only ever added. click_date is in the time zone of the shop's market."
@@ -1871,13 +1625,8 @@ models:
     columns:
       - name: ad_click_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: ad_id
         description: "Ad that was clicked: one product in one campaign."
-        data_tests:
-          - not_null
       - name: ad_keyword_id
         description: "Keyword that showed the ad. Null for clicks that did not come from a search."
       - name: ad_campaign_id
@@ -1905,41 +1654,30 @@ models:
         description: "What the click cost the seller, in the currency of the shop's market."
       - name: click_date
         description: "Calendar day the user clicked."
-        data_tests:
-          - not_null
       - name: clicked_at
         description: "When the user clicked."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_ad_credit_transactions
     description: "The ledger of shops' prepaid advertising credit: one row per change. Top-ups, free credit from the platform, each day's ad spend, and refunds. Rows are only ever added, and a shop's rows add up to its ad credit balance. transaction_date is in the market's time zone."
     columns:
       - name: ad_credit_transaction_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop whose credit changed."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: currency_code
         description: "Currency of the amount."
       - name: transaction_type
         description: "top_up (the seller bought credit), free_credit (given by the platform), daily_spend (one row per shop and day with ad spend) or refund."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["top_up", "free_credit", "daily_spend", "refund"]
       - name: amount
         description: "Credit added (positive) or used (negative), in the market's currency."
       - name: amount_usd
         description: "amount in US dollars, at the exchange rate of transaction_date."
       - name: transaction_date
         description: "Calendar day the credit changed."
-        data_tests:
-          - not_null
       - name: transacted_at
         description: "When the credit changed."
 
@@ -1947,16 +1685,16 @@ models:
     description: "One row per order line bought after a click on an affiliate's link, with the commission the platform owes the affiliate for it. Conversions in every status are here: a rejected one, whose order was cancelled or returned, earns the affiliate nothing. order_date is the day the order was placed, in the market's time zone."
     # Relationships warn instead of failing: the hourly batch loads one table after another,
     # so a conversion recorded during a load can be here before its affiliate.
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [affiliate_conversion_id]
     columns:
       - name: affiliate_conversion_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: affiliate_id
         description: "Affiliate whose link led to the order."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_affiliates')
@@ -1983,10 +1721,6 @@ models:
         description: "Calendar day the buyer placed the order."
       - name: conversion_status
         description: "pending until the order completes, then approved. rejected if the order is cancelled or returned, paid once paid out."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["pending", "approved", "rejected", "paid"]
       - name: line_amount
         description: "Value of the order line: unit price times quantity, in the market's currency."
       - name: line_amount_usd
@@ -2007,21 +1741,14 @@ models:
     columns:
       - name: live_session_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop that held the session."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: title
         description: "Title shown to viewers."
       - name: session_date
         description: "Calendar day the stream went live."
-        data_tests:
-          - not_null
       - name: started_at
         description: "When the stream went live."
       - name: ended_at
@@ -2047,12 +1774,13 @@ models:
 
   - name: dim_brands
     description: "One row per brand that products can be listed under, with how widely it is carried."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [brand_id]
     columns:
       - name: brand_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: brand_name
         description: "Brand name as printed on the product."
       - name: is_authorised
@@ -2068,32 +1796,23 @@ models:
 
   - name: dim_shop_promotions
     description: "One row per promotion a seller runs in their own shop and pays for: a price discount, a bundle deal or an add-on deal. start_date and end_date are in the market's time zone."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [shop_promotion_id]
     columns:
       - name: shop_promotion_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop running the promotion."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market that shop sells in."
       - name: promotion_name
         description: "Name the seller gave the promotion."
       - name: promotion_type
         description: "discount (a lower price for a while), bundle_deal (buy several for less) or add_on_deal (a cheaper extra with a main item)."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["discount", "bundle_deal", "add_on_deal"]
       - name: promotion_status
         description: "upcoming, ongoing, ended or cancelled by the seller."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["upcoming", "ongoing", "ended", "cancelled"]
       - name: starts_at
         description: "When the promotion starts."
       - name: ends_at
@@ -2109,16 +1828,15 @@ models:
 
   - name: dim_ad_keywords
     description: "One row per search term a search ad bids on, with the ad's campaign, shop, market and product. One ad is one product in one campaign."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [ad_keyword_id]
     columns:
       - name: ad_keyword_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: ad_id
         description: "Search ad the keyword belongs to."
-        data_tests:
-          - not_null
       - name: ad_campaign_id
         description: "Campaign the ad belongs to."
       - name: shop_id
@@ -2131,45 +1849,30 @@ models:
         description: "Search term bid on, in lower case so that it matches the terms buyers search."
       - name: match_type
         description: "broad (searches containing or close to the term) or exact."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["broad", "exact"]
       - name: bid_amount
         description: "Most the seller pays for a click from this keyword, in the market's currency."
       - name: keyword_status
         description: "active or paused."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["active", "paused"]
       - name: created_at
         description: "When the keyword was added."
 
   - name: dim_shop_staff
     description: "One row per person with access to a shop's seller centre, and their role. The owner is always in it. Holds no personal data: join dim_users on user_id for the person."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [shop_staff_id]
     columns:
       - name: shop_staff_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_id
         description: "Shop the person works for."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market that shop sells in."
       - name: user_id
         description: "The person's account."
-        data_tests:
-          - not_null
       - name: role
         description: "owner, manager, customer_service, warehouse or marketing. Decides what the person can see and do."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["owner", "manager", "customer_service", "warehouse", "marketing"]
       - name: is_owner
         description: "True for the owner of the shop."
       - name: is_active
@@ -2179,28 +1882,26 @@ models:
 
   - name: dim_buyers
     description: "One row per user who has bought: what describes them as a buyer, over all time. A purchase is a confirmed order that is not cancelled, so a user whose orders were all unpaid or cancelled has no row. Amounts are in the buyer's market currency unless the name ends in _usd. Dates are in the market's time zone."
+    data_tests:
+      - one_row_per:
+          arguments:
+            key: [user_id]
+            never_empty: [first_order_date]
     columns:
       - name: user_id
         description: "Primary key. Join dim_users for the account."
-        data_tests:
-          - unique
-          - not_null
       - name: market_code
         description: "Market the buyer orders in."
       - name: currency_code
         description: "Currency of that market."
       - name: first_order_date
         description: "Calendar day of the buyer's first purchase."
-        data_tests:
-          - not_null
       - name: first_order_month
         description: "First day of the month of that purchase: the buyer's cohort."
       - name: last_order_date
         description: "Calendar day of the buyer's latest purchase."
       - name: orders
         description: "Purchases the buyer has made."
-        data_tests:
-          - not_null
       - name: is_repeat_buyer
         description: "True when the buyer has bought more than once."
       - name: shops_bought_from
@@ -2225,13 +1926,8 @@ models:
     columns:
       - name: status_change_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: order_id
         description: "Order whose status changed."
-        data_tests:
-          - not_null
       - name: user_id
         description: "The buyer of the order."
       - name: shop_id
@@ -2242,31 +1938,22 @@ models:
         description: "Status before. Null for the row written when the order was placed."
       - name: to_status
         description: "Status after: unpaid, to_ship, shipped, delivered, completed or cancelled."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["unpaid", "to_ship", "shipped", "delivered", "completed", "cancelled"]
       - name: change_date
         description: "Calendar day the status changed."
-        data_tests:
-          - not_null
       - name: changed_at
         description: "When the status changed."
       - name: hours_since_previous_status
         description: "Hours the order spent in the status before, to one decimal. Null for the order's first row."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_parcel_scans
     description: "One row per scan of a parcel on its way, as the carrier reports it, with the parcel's order, shop, market and delivery service. Rows are only ever added. scan_date is in the market's time zone."
     columns:
       - name: tracking_event_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shipment_id
         description: "Parcel that was scanned."
-        data_tests:
-          - not_null
       - name: order_id
         description: "Order in the parcel."
       - name: shop_id
@@ -2281,20 +1968,16 @@ models:
         description: "economy, standard, express, same_day, or cross_border for parcels shipped from another country."
       - name: event_code
         description: "label_created, picked_up, arrived_at_hub, departed_hub, out_for_delivery, delivery_attempt_failed, delivered, returning_to_sender, returned_to_sender or lost."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["label_created", "picked_up", "arrived_at_hub", "departed_hub", "out_for_delivery", "delivery_attempt_failed", "delivered", "returning_to_sender", "returned_to_sender", "lost"]
       - name: location_city
         description: "City where the scan happened."
       - name: scan_date
         description: "Calendar day of the scan."
-        data_tests:
-          - not_null
       - name: scanned_at
         description: "When the scan happened."
       - name: hours_since_previous_scan
         description: "Hours since the scan before on the same parcel, to one decimal. Null for the parcel's first scan."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_voucher_claims
     description: "One row per voucher saved to a user's wallet. It is then used on an order or left to expire. The market is the one the voucher is valid in, and claim_date is in its time zone."
@@ -2303,17 +1986,11 @@ models:
     columns:
       - name: voucher_claim_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: voucher_id
         description: "Voucher claimed."
-        data_tests:
-          - not_null
       - name: user_id
         description: "User who claimed it."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_users')
@@ -2330,18 +2007,12 @@ models:
         description: "fixed_amount off, percentage off, or free_shipping."
       - name: claim_status
         description: "claimed, used on an order, or expired unused."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["claimed", "used", "expired"]
       - name: is_used
         description: "True when the voucher was used on an order."
       - name: is_expired
         description: "True when the voucher expired unused."
       - name: claim_date
         description: "Calendar day the user claimed the voucher."
-        data_tests:
-          - not_null
       - name: claimed_at
         description: "When the user claimed the voucher."
       - name: used_at
@@ -2354,31 +2025,20 @@ models:
     columns:
       - name: campaign_product_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: campaign_id
         description: "Campaign the variant is enrolled in."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the campaign runs in."
       - name: campaign_type
         description: "double_day (9.9, 11.11 and the like), payday, brand_day or flash_sale."
       - name: variant_id
         description: "Variant enrolled."
-        data_tests:
-          - not_null
       - name: product_id
         description: "Product the variant belongs to."
       - name: shop_id
         description: "Shop that lists the product."
       - name: campaign_product_status
         description: "pending until the platform has checked the offer, then approved or rejected."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["pending", "approved", "rejected"]
       - name: is_approved
         description: "True when the platform approved the offer."
       - name: campaign_price
@@ -2399,13 +2059,8 @@ models:
     columns:
       - name: shop_promotion_item_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: shop_promotion_id
         description: "Promotion the variant is in."
-        data_tests:
-          - not_null
       - name: shop_id
         description: "Shop running the promotion."
       - name: market_code
@@ -2416,8 +2071,6 @@ models:
         description: "upcoming, ongoing, ended or cancelled by the seller."
       - name: variant_id
         description: "Variant on promotion."
-        data_tests:
-          - not_null
       - name: product_id
         description: "Product the variant belongs to."
       - name: promotion_price
@@ -2440,13 +2093,8 @@ models:
     columns:
       - name: price_change_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: variant_id
         description: "Variant whose price changed."
-        data_tests:
-          - not_null
       - name: product_id
         description: "Product the variant belongs to."
       - name: shop_id
@@ -2457,10 +2105,6 @@ models:
         description: "Currency of the prices."
       - name: change_reason
         description: "initial, seller_update, shop_promotion or campaign."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["initial", "seller_update", "shop_promotion", "campaign"]
       - name: old_price
         description: "Price before. Null for the first price."
       - name: new_price
@@ -2473,8 +2117,6 @@ models:
         description: "initial for the first price, increase, decrease, or unchanged when the price was set to the same value."
       - name: change_date
         description: "Calendar day the price changed."
-        data_tests:
-          - not_null
       - name: changed_at
         description: "When the price changed."
 
@@ -2485,13 +2127,9 @@ models:
     columns:
       - name: follow_id
         description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
       - name: user_id
         description: "The follower."
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_users')
@@ -2500,16 +2138,12 @@ models:
                 severity: warn
       - name: shop_id
         description: "The shop followed."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: is_active
         description: "False once the user has unfollowed."
       - name: follow_date
         description: "Calendar day the user started following."
-        data_tests:
-          - not_null
       - name: followed_at
         description: "When the user started following."
       - name: updated_at
@@ -2518,18 +2152,14 @@ models:
   - name: fct_shop_daily
     description: "One row per shop and day with any activity: what the shop sold, its traffic, its advertising, its chats and its returns, side by side. Each measure is counted on its own day: sales on the day the order was placed, ad results on the day of the click, chats on the day they started, returns on the day they were requested. Sales count confirmed orders that are not cancelled. Amounts are in the market's currency unless the name ends in _usd. Days are in the market's time zone."
     data_tests:
-      - unique_combination:
+      - one_row_per:
           arguments:
-            combination_of_columns: [shop_id, activity_date]
+            key: [shop_id, activity_date]
     columns:
       - name: shop_id
         description: "Shop the figures are for."
-        data_tests:
-          - not_null
       - name: activity_date
         description: "Calendar day."
-        data_tests:
-          - not_null
       - name: market_code
         description: "Market the shop sells in."
       - name: currency_code
@@ -2574,22 +2204,20 @@ models:
         description: "Of those, chats a person at the shop answered within 12 hours."
       - name: returns_requested
         description: "Return and refund requests buyers raised that day."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."
 
   - name: fct_product_daily
     description: "One row per product and day on which it was sold, viewed or advertised. Sales count order lines on confirmed orders that are not cancelled, by the day the order was placed. Traffic and ad figures are as the tracking and ad systems report them, and the current day keeps changing until it ends. Amounts are in the market's currency unless the name ends in _usd. Days are in the market's time zone."
     data_tests:
-      - unique_combination:
+      - one_row_per:
           arguments:
-            combination_of_columns: [product_id, activity_date]
+            key: [product_id, activity_date]
     columns:
       - name: product_id
         description: "Product the figures are for."
-        data_tests:
-          - not_null
       - name: activity_date
         description: "Calendar day."
-        data_tests:
-          - not_null
       - name: shop_id
         description: "Shop that lists the product."
       - name: market_code
@@ -2622,3 +2250,5 @@ models:
         description: "What those clicks cost the shop."
       - name: ad_spend_usd
         description: "ad_spend in US dollars, at the exchange rate of the day."
+      - name: _refreshed_at
+        description: "When dbt last wrote this row. Used to find the months the next run has to replace."

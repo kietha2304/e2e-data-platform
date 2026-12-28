@@ -1,34 +1,32 @@
-"""The merchant insights API and the dashboard it serves.
+"""The insights app: the front page at /, the sellers' page at /seller, the
+buyers' at /buyer, the API behind those two, and the internal page with its own
+API at /internal/ (internal/main.py).
 
 Every data endpoint is about one shop (or one buyer), named in the path. The
 endpoint validates its parameters, runs one fixed statement on one table
 (queries.py) and shapes the rows. Nothing a caller sends reaches the engine as SQL.
 
 There is no login. In a real seller centre the shop would come from the
-session and the path would not carry it; here the dashboard's shop picker
-stands in for logging in.
+session and the path would not carry it; here a picker on each page stands in
+for logging in.
 """
 
-import asyncio
-import json
-import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import date
 from pathlib import Path as FilePath
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
-from starlette.datastructures import MutableHeaders
+from fastapi.responses import FileResponse, RedirectResponse
 
 from app import payloads
 from app.config import load_settings
-from app.engine import Engine, EngineUnavailable, RequestTiming, request_timing
-from app.queries import Period, Queries, Statement
+from app.engine import Engine
+from app.queries import Period, Queries
 from app.status import Directory, Shop
+from app.web import Answer, RevalidatedStaticFiles, add_common_parts
+from internal.main import app as internal_app, engine as internal_engine
 
 STATIC = FilePath(__file__).parent / "static"
 
@@ -48,64 +46,12 @@ directory = Directory(engine, queries)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # The internal page's engine too: a mounted app's own start-up is not run.
     await engine.start()
+    await internal_engine.start()
     yield
+    await internal_engine.stop()
     await engine.stop()
-
-
-class ServerTiming:
-    """Adds a Server-Timing header to every API answer.
-
-    engine: what the request's query took in the engine, from sending it to
-    having read the whole result. total: the whole request in this process,
-    which adds validation, waiting for a pooled connection, shaping and
-    encoding. The dashboard reads both for its footer, and browsers show them
-    in their network panel.
-    """
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
-            await self.app(scope, receive, send)
-            return
-        started = time.perf_counter()
-        timing = RequestTiming()
-        token = request_timing.set(timing)
-
-        async def send_with_timing(message):
-            if message["type"] == "http.response.start":
-                total_ms = (time.perf_counter() - started) * 1000
-                MutableHeaders(scope=message).append(
-                    "Server-Timing", f"engine;dur={timing.engine_seconds * 1000:.2f}, total;dur={total_ms:.2f}")
-            await send(message)
-
-        try:
-            await self.app(scope, receive, send_with_timing)
-        finally:
-            request_timing.reset(token)
-
-
-def _encode(value):
-    # Amounts leave as JSON numbers. A double holds every amount these
-    # tables can hold to the cent, and the dashboard only displays them.
-    if isinstance(value, Decimal):
-        return float(value)
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()
-    raise TypeError(f"cannot encode {type(value).__name__}")
-
-
-class Answer(JSONResponse):
-    """JSON for rows as the driver returns them: with decimals and dates."""
-
-    def __init__(self, content):
-        # These are one seller's business figures: no shared cache may keep them.
-        super().__init__(content, headers={"Cache-Control": "no-store"})
-
-    def render(self, content) -> bytes:
-        return json.dumps(content, default=_encode, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -241,9 +187,19 @@ async def shop_ratings(shop_id: ShopId, shop: KnownShop, limit: Annotated[int, Q
     return Answer(payloads.ratings(shop, await engine.fetch(queries.ratings(shop_id, limit))))
 
 
+@api.get("/buyers")
+async def search_buyers(
+    q: Annotated[str, Query(pattern="^[0-9]{0,19}$", description="The first digits of a buyer's number.")] = "",
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+):
+    """The buyers whose number starts with q, those with the most orders first. For the picker."""
+    return Answer({"buyers": await engine.fetch(queries.buyer_search(q, limit))})
+
+
 @api.get("/buyers/{user_id}/overview")
 async def buyer_overview(buyer: KnownBuyer):
-    return Answer(buyer)
+    status = await directory.market(buyer["market_code"])
+    return Answer(buyer | {"as_of_date": status["as_of_date"]})
 
 
 @api.get("/buyers/{user_id}/monthly-spend")
@@ -256,43 +212,27 @@ async def buyer_categories(user_id: UserId, buyer: KnownBuyer, limit: Annotated[
     return Answer(payloads.buyer_categories(buyer, await engine.fetch(queries.buyer_categories(user_id, limit))))
 
 
-app = FastAPI(title="Merchant insights", lifespan=lifespan)
-app.add_middleware(ServerTiming)
+app = FastAPI(title="Marketplace insights", lifespan=lifespan)
 app.include_router(api)
-class RevalidatedStaticFiles(StaticFiles):
-    """The page's script and stylesheet, which the browser must check before reusing.
-
-    Without a Cache-Control header a browser may keep a copy for hours. The
-    page itself is always fetched fresh, so after an update it would run with
-    yesterday's script: new buttons, and nothing listening to them.
-    """
-
-    def file_response(self, *args, **kwargs):
-        response = super().file_response(*args, **kwargs)
-        response.headers["Cache-Control"] = "no-cache"
-        return response
-
-
+add_common_parts(app, engine)
 app.mount("/static", RevalidatedStaticFiles(directory=STATIC), name="static")
-
-
-@app.exception_handler(EngineUnavailable)
-async def engine_unavailable(_: Request, __: EngineUnavailable):
-    # The cause is in the log. The caller only needs to know to try again.
-    return JSONResponse({"detail": "The analytics engine is not available right now."}, status_code=503)
-
-
-@app.get("/healthz", include_in_schema=False)
-async def healthz():
-    """Healthy when the engine answers a trivial query within three seconds."""
-    try:
-        await asyncio.wait_for(engine.fetch(Statement("SELECT 1", None)), timeout=3)
-    except (EngineUnavailable, asyncio.TimeoutError):
-        return JSONResponse({"status": "engine unreachable"}, status_code=503)
-    return {"status": "ok"}
+app.mount("/internal", internal_app, name="internal")
 
 
 @app.get("/", include_in_schema=False)
-async def dashboard():
+async def front_page(request: Request):
+    # The seller page used to be here. Links to it keep their shop: /?shop=4653.
+    if "shop" in request.query_params:
+        return RedirectResponse(f"/seller?{request.url.query}")
+    return FileResponse(STATIC / "home.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/seller", include_in_schema=False)
+async def seller_page():
     # Revalidated on every load, so a new build of the page shows at once.
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/buyer", include_in_schema=False)
+async def buyer_page():
+    return FileResponse(STATIC / "buyer.html", headers={"Cache-Control": "no-cache"})

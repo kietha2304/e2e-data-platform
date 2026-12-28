@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- What vouchers cost and what was bought with them, by who paid for them.
 SELECT
     market_code,

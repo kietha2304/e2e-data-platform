@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Marketplace Insights · Internal</title>
+  <!-- No icon file: an empty one stops the browser asking for /favicon.ico. -->
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="shared/app.css?v=6">
+  <!-- Before the first paint, so a folded sidebar does not open and shut on every load. -->
+  <script>try { if (localStorage.getItem('sidebar') === 'folded') document.documentElement.classList.add('is-folded'); } catch (error) { /* no storage: open */ }</script>
+  <!-- The only thing loaded from outside. Pinned and checked against its
+       hash; if it cannot be loaded the charts fall back to their tables. -->
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"
+          integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ"
+          crossorigin="anonymous"></script>
+  <script defer src="shared/common.js?v=5"></script>
+  <script defer src="static/internal.js?v=4"></script>
+</head>
+<body>
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <a class="brand" href="/" title="All pages">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-8M12 20V4M19 20v-5"/></svg>
+        <span class="brand-name">Marketplace Insights</span>
+      </a>
+      <button type="button" id="sidebar-toggle" class="icon-button" aria-controls="sidebar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM9.5 5v14"/></svg>
+      </button>
+    </div>
+    <nav id="tabs" class="tabs" aria-label="Departments"></nav>
+    <p class="demo-note">Internal demo without a login. Anyone who can open this page sees every market, so keep it inside the company.</p>
+  </aside>
+
+  <div class="content">
+    <div id="dashboard">
+      <header class="page-head">
+        <div class="page-title">
+          <h1 id="tab-title"></h1>
+        </div>
+        <div class="controls">
+          <span class="select">
+            <select id="market" aria-label="Market"><option value="">All markets</option></select>
+          </span>
+          <div class="segmented" id="months" role="group" aria-label="Period">
+            <button type="button" data-months="1">This month</button>
+            <button type="button" data-months="3">3 months</button>
+            <button type="button" data-months="6">6 months</button>
+            <button type="button" data-months="12">12 months</button>
+          </div>
+        </div>
+        <p class="page-caption"><span id="period-caption"></span></p>
+      </header>
+      <main>
+        <div id="cards" class="cards"></div>
+      </main>
+    </div>
+
+    <footer class="page-footer">
+      <details id="query-details">
+        <summary id="query-summary">No queries yet.</summary>
+        <div class="table-scroll">
+          <table class="data-table" id="query-table"></table>
+        </div>
+      </details>
+    </footer>
+  </div>
+</body>
+</html>

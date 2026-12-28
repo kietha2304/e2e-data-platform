@@ -512,8 +512,9 @@ INSERT INTO checks (name, violations) SELECT 'nothing is dated in the future', S
 INSERT INTO checks (name, violations) SELECT 'every foreign key is validated (111 of them), every table has rows', SUM(n) FROM (
   SELECT COUNT(*) AS n FROM pg_constraint WHERE contype = 'f' AND connamespace = 'public'::REGNAMESPACE AND NOT convalidated
   UNION ALL SELECT GREATEST(0, 111 - COUNT(*)) FROM pg_constraint WHERE contype = 'f' AND connamespace = 'public'::REGNAMESPACE
-  UNION ALL SELECT COUNT(*) FROM pg_class WHERE relnamespace = 'public'::REGNAMESPACE AND relkind = 'r' AND reltuples <= 0
-  UNION ALL SELECT ABS(58 - COUNT(*)) FROM pg_class WHERE relnamespace = 'public'::REGNAMESPACE AND relkind = 'r'
+  -- cdc_heartbeat is the CDC connector's own row, not one of the marketplace's tables.
+  UNION ALL SELECT COUNT(*) FROM pg_class WHERE relnamespace = 'public'::REGNAMESPACE AND relkind = 'r' AND relname <> 'cdc_heartbeat' AND reltuples <= 0
+  UNION ALL SELECT ABS(58 - COUNT(*)) FROM pg_class WHERE relnamespace = 'public'::REGNAMESPACE AND relkind = 'r' AND relname <> 'cdc_heartbeat'
 ) AS x;
 
 -- ================================================= sizes and shares of the seed

@@ -1,3 +1,10 @@
+{{ config(materialized='incremental', incremental_strategy='insert_overwrite', on_schema_change='append_new_columns', partition_by=['months(activity_date)']) }}
+{% set first_month = first_month_to_replace(
+    [{'fact': 'fct_order_items', 'event': 'order_date'},
+     {'fact': 'fct_product_traffic_daily', 'event': 'traffic_date'}],
+    copies=[{'from': 'dim_products', 'key': 'product_id', 'columns': ['product_title'], 'event': 'activity_date'}]
+) %}
+
 -- A shop's products per day: what sold and how many buyers looked. A product
 -- has a row for every day it was sold or viewed.
 WITH sales AS (
@@ -10,12 +17,14 @@ WITH sales AS (
         COUNT(DISTINCT order_id) AS orders
     FROM {{ ref('fct_order_items') }}
     WHERE is_confirmed AND NOT is_cancelled
+    {{ months_from(first_month, 'order_date', prefix='AND') }}
     GROUP BY shop_id, product_id, order_date
 ),
 
 traffic AS (
     SELECT shop_id, product_id, traffic_date AS activity_date, page_views, unique_visitors, add_to_carts
     FROM {{ ref('fct_product_traffic_daily') }}
+    {{ months_from(first_month, 'traffic_date') }}
 ),
 
 joined AS (
@@ -44,7 +53,8 @@ SELECT
     CAST(j.orders AS INT) AS orders,
     CAST(j.page_views AS INT) AS page_views,
     CAST(j.unique_visitors AS INT) AS unique_visitors,
-    CAST(j.add_to_carts AS INT) AS add_to_carts
+    CAST(j.add_to_carts AS INT) AS add_to_carts,
+    CURRENT_TIMESTAMP() AS _refreshed_at
 FROM joined AS j
 LEFT JOIN {{ ref('dim_products') }} AS p ON p.product_id = j.product_id
-ORDER BY j.shop_id, j.activity_date, j.product_id
+ORDER BY TRUNC(j.activity_date, 'MM'), j.shop_id, j.activity_date, j.product_id

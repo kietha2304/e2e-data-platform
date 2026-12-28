@@ -22,4 +22,4 @@ SELECT
 FROM {{ ref('stg_marketplace__order_vouchers') }} AS ov
 INNER JOIN {{ ref('fct_orders') }} AS o ON o.order_id = ov.order_id
 LEFT JOIN {{ ref('stg_marketplace__vouchers') }} AS v ON v.voucher_id = ov.voucher_id
-ORDER BY CAST(DATE_TRUNC('month', o.order_date) AS DATE), o.market_code, o.shop_id, o.order_date
+ORDER BY TRUNC(o.order_date, 'MM'), o.market_code, o.shop_id, o.order_date

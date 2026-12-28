@@ -22,4 +22,4 @@ SELECT
 FROM {{ ref('stg_marketplace__chat_conversations') }} AS c
 INNER JOIN {{ ref('stg_marketplace__shops') }} AS s ON s.shop_id = c.shop_id
 INNER JOIN {{ ref('stg_marketplace__markets') }} AS m ON m.market_code = s.market_code
-ORDER BY CAST(DATE_TRUNC('month', CAST(FROM_UTC_TIMESTAMP(c.started_at, m.timezone) AS DATE)) AS DATE), s.market_code, c.shop_id, CAST(FROM_UTC_TIMESTAMP(c.started_at, m.timezone) AS DATE)
+ORDER BY TRUNC(chat_date, 'MM'), s.market_code, c.shop_id, chat_date

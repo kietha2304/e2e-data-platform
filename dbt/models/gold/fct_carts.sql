@@ -30,4 +30,4 @@ FROM {{ ref('stg_marketplace__carts') }} AS c
 LEFT JOIN {{ ref('stg_marketplace__users') }} AS u ON u.user_id = c.user_id
 LEFT JOIN {{ ref('stg_marketplace__markets') }} AS m ON m.market_code = u.market_code
 LEFT JOIN items AS i ON i.cart_id = c.cart_id
-ORDER BY CAST(DATE_TRUNC('month', CAST(FROM_UTC_TIMESTAMP(c.created_at, COALESCE(m.timezone, 'UTC')) AS DATE)) AS DATE), u.market_code, c.user_id, CAST(FROM_UTC_TIMESTAMP(c.created_at, COALESCE(m.timezone, 'UTC')) AS DATE)
+ORDER BY TRUNC(cart_date, 'MM'), u.market_code, c.user_id, cart_date

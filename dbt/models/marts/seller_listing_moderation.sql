@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- What the platform's listing review decided per market and month, and the penalties that followed.
 WITH listings AS (
     SELECT

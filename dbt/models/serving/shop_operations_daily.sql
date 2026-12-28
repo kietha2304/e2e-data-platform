@@ -1,3 +1,11 @@
+{{ config(materialized='incremental', incremental_strategy='insert_overwrite', on_schema_change='append_new_columns', partition_by=['months(activity_date)']) }}
+{% set first_month = first_month_to_replace(
+    [{'fact': 'fct_orders', 'event': 'order_date'},
+     {'silver': 'chat_conversations', 'event': 'started_at'},
+     {'silver': 'returns', 'event': 'requested_at'}],
+    reference=['markets']
+) %}
+
 -- How well a shop served its buyers per day: shipping on time, cancelling,
 -- answering chats, and returns. Shipping is counted on the day the parcel was
 -- handed over, chats and returns on the day they started, and cancellations
@@ -14,6 +22,7 @@ WITH events AS (
         0 AS returns_requested
     FROM {{ ref('fct_orders') }}
     WHERE is_confirmed
+    {{ months_from(first_month, 'order_date', prefix='AND') }}
 
     UNION ALL
 
@@ -28,6 +37,7 @@ WITH events AS (
     FROM {{ ref('fct_orders') }} AS o
     INNER JOIN {{ ref('dim_markets') }} AS m ON m.market_code = o.market_code
     WHERE o.shipped_at IS NOT NULL
+    {{ months_from(first_month, 'CAST(FROM_UTC_TIMESTAMP(o.shipped_at, m.timezone) AS DATE)', prefix='AND') }}
 
     UNION ALL
 
@@ -39,6 +49,7 @@ WITH events AS (
         1, CAST(is_answered_in_time AS INT), first_response_minutes,
         0
     FROM {{ ref('fct_chats') }}
+    {{ months_from(first_month, 'chat_date') }}
 
     UNION ALL
 
@@ -50,6 +61,7 @@ WITH events AS (
         0, 0, NULL,
         1
     FROM {{ ref('fct_returns') }}
+    {{ months_from(first_month, 'request_date') }}
 )
 
 SELECT
@@ -66,7 +78,8 @@ SELECT
     CAST(SUM(chats_answered) AS INT) AS chats_answered,
     CAST(SUM(chats_answered) / NULLIF(SUM(chats), 0) AS DECIMAL(8, 4)) AS chat_response_rate,
     CAST(AVG(first_response_minutes) AS DECIMAL(8, 1)) AS average_first_response_minutes,
-    CAST(SUM(returns_requested) AS INT) AS returns_requested
+    CAST(SUM(returns_requested) AS INT) AS returns_requested,
+    CURRENT_TIMESTAMP() AS _refreshed_at
 FROM events
 GROUP BY shop_id, activity_date
-ORDER BY shop_id, activity_date
+ORDER BY TRUNC(activity_date, 'MM'), shop_id, activity_date

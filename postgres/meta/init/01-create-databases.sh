@@ -13,7 +13,6 @@ SQL
 
 create_app_db polaris "$POLARIS_DB_PASSWORD"
 create_app_db airflow "$AIRFLOW_DB_PASSWORD"
-create_app_db datahub "$DATAHUB_DB_PASSWORD"
 
 # Polaris keeps its tables in this schema and expects it to exist before bootstrap.
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname polaris \

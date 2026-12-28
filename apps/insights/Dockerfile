@@ -1,11 +1,10 @@
 # syntax=docker/dockerfile:1
 #
-# One small image for the merchant insights app. It runs the API, which also
-# serves the dashboard, and it carries the load test and the script that
-# builds the development stand-in, so none of them needs anything installed
-# on the host:
+# One small image for the insights app: the three pages and the APIs behind
+# them. It carries the load test and the script that builds the development
+# stand-in too, so none of them needs anything installed on the host:
 #
-#   (default)                          the API on port 8000
+#   (default)                          the app on port 8000
 #   python -m loadtest --mode sql      the load test (see README.md)
 #   python -m dev.create_stand_in      rebuild the stand-in tables
 
@@ -22,6 +21,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
 
 COPY app/ app/
+COPY internal/ internal/
 COPY loadtest/ loadtest/
 COPY dev/ dev/
 

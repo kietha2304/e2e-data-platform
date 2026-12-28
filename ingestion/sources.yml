@@ -38,7 +38,9 @@ sources:
     # How often Airflow runs each method (cron or preset).
     schedule:
       batch: "@hourly"
-      cdc: "*/10 * * * *"
+      # Twice an hour. The second run is just before the hourly batch load, so the
+      # gold build that follows it has the latest orders.
+      cdc: "25,55 * * * *"
     cdc:
       user_env: MARKETPLACE_CDC_USER
       password_env: MARKETPLACE_CDC_PASSWORD

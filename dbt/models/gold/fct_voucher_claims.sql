@@ -19,4 +19,4 @@ SELECT
 FROM {{ ref('stg_marketplace__voucher_claims') }} AS c
 INNER JOIN {{ ref('stg_marketplace__vouchers') }} AS v ON v.voucher_id = c.voucher_id
 INNER JOIN {{ ref('stg_marketplace__markets') }} AS m ON m.market_code = v.market_code
-ORDER BY CAST(DATE_TRUNC('month', CAST(FROM_UTC_TIMESTAMP(c.claimed_at, m.timezone) AS DATE)) AS DATE), v.market_code, c.user_id, CAST(FROM_UTC_TIMESTAMP(c.claimed_at, m.timezone) AS DATE)
+ORDER BY TRUNC(claim_date, 'MM'), v.market_code, c.user_id, claim_date

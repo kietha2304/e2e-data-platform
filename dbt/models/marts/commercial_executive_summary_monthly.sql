@@ -69,7 +69,7 @@ SELECT
     ROUND(transaction_fee_usd, 2) AS transaction_fee_usd,
     ROUND(ad_revenue_usd, 2) AS ad_revenue_usd,
     ROUND(commission_usd + service_fee_usd + transaction_fee_usd + ad_revenue_usd, 2) AS revenue_usd,
-    -- Fees on settled sales, plus advertising on all sales: the same measure as in market_summary_monthly.
+    -- Fees on settled sales, plus advertising on all sales: the same measure as in commercial_market_summary_monthly.
     ROUND(
         (commission_usd + service_fee_usd + transaction_fee_usd) / NULLIF(settled_gmv_usd, 0) + ad_revenue_usd / NULLIF(gmv_usd, 0),
         4

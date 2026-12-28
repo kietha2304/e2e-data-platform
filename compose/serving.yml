@@ -1,5 +1,5 @@
-# Serving: StarRocks, the SQL engine for applications, and the merchant insights
-# app that uses it.
+# Serving: StarRocks, the SQL engine for applications, and the insights app
+# that uses it.
 # Optional group "starrocks". It is a second way in to the lakehouse, next to
 # the SQL endpoint (Kyuubi): the endpoint is for people and for dbt, StarRocks
 # is for many short queries from an application. It stores no data of its own:
@@ -31,8 +31,6 @@ services:
     ports:
       # SQL over the MySQL protocol: any MySQL client or driver connects here.
       - "${HOST_BIND}:${STARROCKS_SQL_PORT:-9030}:9030"
-      # Web UI of the frontend: queries, sessions, configuration.
-      - "${HOST_BIND}:${STARROCKS_UI_PORT:-8030}:8030"
     volumes:
       # StarRocks's own state: its users and the catalog definition. No
       # lakehouse data lives here.
@@ -47,9 +45,11 @@ services:
       start_period: 60s
     logging: *logging
     mem_limit: ${STARROCKS_MEM_LIMIT:-3g}
+    # Leaves the other cores to Spark while dashboards are busy.
+    cpus: ${STARROCKS_CPUS:-2}
 
   # One-shot: sets the root password on a new install, defines the external
-  # catalog "lakehouse" and creates the read-only user applications log in as.
+  # catalog "lakehouse" and creates the read-only users applications log in as.
   starrocks-setup:
     image: starrocks/allin1-ubuntu:${STARROCKS_VERSION:-4.1.8}
     profiles: [starrocks]
@@ -59,8 +59,10 @@ services:
     environment:
       STARROCKS_HOST: starrocks
       STARROCKS_ROOT_PASSWORD: ${STARROCKS_ROOT_PASSWORD:-}
-      STARROCKS_APP_USER: ${STARROCKS_APP_USER:-app}
-      STARROCKS_APP_PASSWORD: ${STARROCKS_APP_PASSWORD:-}
+      STARROCKS_EXTERNAL_USER: ${STARROCKS_EXTERNAL_USER:-insights_external}
+      STARROCKS_EXTERNAL_PASSWORD: ${STARROCKS_EXTERNAL_PASSWORD:-}
+      STARROCKS_INTERNAL_USER: ${STARROCKS_INTERNAL_USER:-insights_internal}
+      STARROCKS_INTERNAL_PASSWORD: ${STARROCKS_INTERNAL_PASSWORD:-}
       POLARIS_URL: http://polaris:8181
       POLARIS_CATALOG: ${POLARIS_CATALOG}
       POLARIS_SERVING_CLIENT_ID: ${POLARIS_SERVING_CLIENT_ID:-}
@@ -72,10 +74,10 @@ services:
     entrypoint: ["/bin/bash", "/setup.sh"]
     logging: *logging
 
-  # The merchant insights app: the dashboard a seller opens and the API behind
-  # it. It asks StarRocks a fixed set of questions, one shop at a time, and is
-  # the only thing a seller's browser talks to. The image also holds the load
-  # test (make loadtest).
+  # The insights app: the pages for sellers, buyers and the marketplace's own
+  # teams, and the APIs behind them. It asks StarRocks a fixed set of questions
+  # and is the only thing a browser talks to. The image also holds the load test
+  # (make loadtest).
   insights:
     image: edp/insights:latest
     build:
@@ -89,10 +91,15 @@ services:
     environment:
       INSIGHTS_ENGINE_HOST: starrocks
       INSIGHTS_ENGINE_PORT: "9030"
-      INSIGHTS_ENGINE_USER: ${STARROCKS_APP_USER:-app}
-      INSIGHTS_ENGINE_PASSWORD: ${STARROCKS_APP_PASSWORD:-}
+      INSIGHTS_ENGINE_USER: ${STARROCKS_EXTERNAL_USER:-insights_external}
+      INSIGHTS_ENGINE_PASSWORD: ${STARROCKS_EXTERNAL_PASSWORD:-}
       INSIGHTS_TABLES: lakehouse.serving
       INSIGHTS_POOL_SIZE: "20"
+      # The internal page (/internal/) logs in as a user of its own, the only
+      # one of the two that may read the marts.
+      INSIGHTS_INTERNAL_ENGINE_USER: ${STARROCKS_INTERNAL_USER:-insights_internal}
+      INSIGHTS_INTERNAL_ENGINE_PASSWORD: ${STARROCKS_INTERNAL_PASSWORD:-}
+      INSIGHTS_INTERNAL_TABLES: lakehouse.marts
       WEB_CONCURRENCY: "2"
     ports:
       - "${HOST_BIND}:${INSIGHTS_PORT:-8090}:8000"

@@ -1,4 +1,12 @@
-{{ config(partition_by=['months(activity_date)']) }}
+{{ config(materialized='incremental', incremental_strategy='insert_overwrite', on_schema_change='append_new_columns', partition_by=['months(activity_date)']) }}
+{% set first_month = first_month_to_replace(
+    [{'fact': 'fct_order_items', 'event': 'order_date'},
+     {'silver': 'product_daily_traffic', 'event': 'traffic_date'},
+     {'silver': 'ad_daily_stats', 'event': 'stat_date'},
+     {'silver': 'exchange_rates', 'event': 'rate_date'}],
+    copies=[{'from': 'dim_products', 'key': 'product_id', 'columns': ['level1_category_id'], 'event': 'activity_date'}],
+    reference=['markets']
+) %}
 
 -- One row per product and day on which it was sold, viewed or advertised.
 WITH sales AS (
@@ -13,12 +21,14 @@ WITH sales AS (
         SUM(line_amount_usd) AS sales_amount_usd
     FROM {{ ref('fct_order_items') }}
     WHERE is_confirmed AND NOT is_cancelled
+    {{ months_from(first_month, 'order_date', prefix='AND') }}
     GROUP BY product_id, order_date
 ),
 
 traffic AS (
     SELECT product_id, traffic_date AS activity_date, shop_id, market_code, impressions, page_views, unique_visitors, add_to_carts
     FROM {{ ref('fct_product_traffic_daily') }}
+    {{ months_from(first_month, 'traffic_date') }}
 ),
 
 ads AS (
@@ -32,6 +42,7 @@ ads AS (
         SUM(spend) AS ad_spend,
         SUM(spend_usd) AS ad_spend_usd
     FROM {{ ref('fct_ad_daily') }}
+    {{ months_from(first_month, 'stat_date') }}
     GROUP BY product_id, stat_date
 ),
 
@@ -65,11 +76,12 @@ SELECT
     COALESCE(a.ad_impressions, 0) AS ad_impressions,
     COALESCE(a.ad_clicks, 0) AS ad_clicks,
     COALESCE(a.ad_spend, 0) AS ad_spend,
-    ROUND(COALESCE(a.ad_spend_usd, 0), 2) AS ad_spend_usd
+    ROUND(COALESCE(a.ad_spend_usd, 0), 2) AS ad_spend_usd,
+    CURRENT_TIMESTAMP() AS _refreshed_at
 FROM days AS d
 LEFT JOIN {{ ref('dim_markets') }} AS m ON m.market_code = d.market_code
 LEFT JOIN {{ ref('dim_products') }} AS p ON p.product_id = d.product_id
 LEFT JOIN sales AS s ON s.product_id = d.product_id AND s.activity_date = d.activity_date
 LEFT JOIN traffic AS t ON t.product_id = d.product_id AND t.activity_date = d.activity_date
 LEFT JOIN ads AS a ON a.product_id = d.product_id AND a.activity_date = d.activity_date
-ORDER BY CAST(DATE_TRUNC('month', d.activity_date) AS DATE), d.market_code, d.shop_id, d.activity_date
+ORDER BY TRUNC(d.activity_date, 'MM'), d.market_code, d.shop_id, d.activity_date

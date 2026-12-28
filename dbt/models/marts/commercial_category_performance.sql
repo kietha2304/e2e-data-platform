@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- Sales per market, category and month.
 SELECT
     i.market_code,

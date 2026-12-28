@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG
 
-from platform_tasks import DEFAULT_ARGS, load_sources, silver_asset, spark_job
+from platform_tasks import DEFAULT_ARGS, announce_silver, load_sources, source_methods, spark_job
 
 START_DATE = datetime(2026, 1, 1)
 # Every task here weighs the same in the Spark pool, and less than a dbt task
@@ -33,13 +33,15 @@ brings their silver tables up to date.
 
 **Tables:** {tables}
 
-**Schedule:** `{schedule}`. When it finishes it marks `{name}`'s batch tables as
-refreshed, which is one of the two signals `transform_gold` waits for.
+**Schedule:** `{schedule}`. When it finishes and silver holds changes that gold has
+not seen, from this load or from the CDC loads before it, it starts
+`transform_gold`. When nothing changed it does not, except once after each new
+day has begun.
 
 | Task | What it does |
 |---|---|
 | `bronze` | Reads new and changed rows from the source into `bronze.{name}_<table>`. The first run reads every row, large tables in parallel |
-| `silver` | Merges those rows into `silver.{name}_<table>`, one row per primary key |
+| `silver` | Merges those rows into `silver.{name}_<table>`, one row per primary key, and starts `transform_gold` if there is something new for it |
 
 **Safe to re-run:** yes. A run that finds nothing new writes nothing.
 
@@ -58,8 +60,10 @@ into the lakehouse, so silver is at most one schedule interval behind the source
 
 **Tables:** {tables}
 
-**Schedule:** `{schedule}`. When it finishes it marks `{name}`'s CDC tables as
-refreshed, which is one of the two signals `transform_gold` waits for.
+**Schedule:** `{schedule}`, with one run just before each hourly batch load, so that
+the gold build after it has the latest orders. This DAG does not start
+`transform_gold` itself; the batch load does. The one exception is a new
+install, where the load that completes silver starts the first gold build.
 
 | Task | What it does |
 |---|---|
@@ -87,8 +91,11 @@ BATCH_SILVER_DOC = """
 Runs `spark/jobs/build_silver.py --method batch` on the Spark cluster.
 
 Takes the bronze rows that arrived since its last run, keeps the latest version
-of each primary key and merges it into silver. Emits the asset that tells
-`transform_gold` the batch tables are fresh.
+of each primary key and merges it into silver.
+
+Afterwards it decides whether gold has to be rebuilt, and logs why. It emits the
+asset that starts `transform_gold` if silver, batch or CDC, has changed since the
+last gold build, or if a new day has begun since.
 """
 
 CONNECTOR_DOC = """
@@ -117,8 +124,8 @@ CDC_SILVER_DOC = """
 Runs `spark/jobs/build_silver.py --method cdc` on the Spark cluster.
 
 Applies the new change events to silver in the order the source made them. A
-deleted row stays in silver with `_is_deleted = true`. Emits the asset that
-tells `transform_gold` the CDC tables are fresh.
+deleted row stays in silver with `_is_deleted = true`. It notes whether anything
+changed; the next batch load uses that to decide whether gold is rebuilt.
 """
 
 
@@ -161,7 +168,7 @@ for name, source in load_sources().items():
                 "silver",
                 "build_silver.py",
                 ["--source", name, "--method", "batch"],
-                outlets=[silver_asset(name, "batch")],
+                **announce_silver(name, "batch", source_methods(source)),
                 execution_timeout=LOAD_TIMEOUT,
                 doc_md=BATCH_SILVER_DOC,
             )
@@ -194,7 +201,7 @@ for name, source in load_sources().items():
                 "silver",
                 "build_silver.py",
                 ["--source", name, "--method", "cdc"],
-                outlets=[silver_asset(name, "cdc")],
+                **announce_silver(name, "cdc", source_methods(source)),
                 execution_timeout=LOAD_TIMEOUT,
                 doc_md=CDC_SILVER_DOC,
             )

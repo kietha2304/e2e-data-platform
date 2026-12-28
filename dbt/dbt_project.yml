@@ -6,6 +6,11 @@ profile: edp
 model-paths: [models]
 macro-paths: [macros]
 
+flags:
+  # When it starts, dbt lists the tables that exist. Only list the schemas of the
+  # models it was asked to build, not all three: Airflow starts it once per nightly mart.
+  cache_selected_only: true
+
 models:
   edp:
     +file_format: iceberg
@@ -18,8 +23,8 @@ models:
       +materialized: ephemeral
     # Dimensions and facts shared across the company.
     #
-    # Layout. dbt rebuilds these tables in full, so how the rows lie in the
-    # files is decided by the order they are written in. Every model ends with
+    # Layout. dbt writes these tables, or whole months of them, anew, so how the
+    # rows lie in the files is decided by the order they are written in. Every model ends with
     # an ORDER BY. A fact with more than about a million rows is partitioned by
     # the month of its date and sorted, inside each month, by market and then
     # by the shop or user it is about; everything else is sorted by its key. A
@@ -31,6 +36,8 @@ models:
     gold:
       +materialized: table
       +schema: gold
+      # Lets an incremental fact notice that its SQL has changed (macros/incremental.sql).
+      +post-hook: "{{ store_fingerprint() }}"
       +tblproperties:
         write.distribution-mode: none
         write.spark.fanout.enabled: "true"
@@ -39,6 +46,7 @@ models:
     marts:
       +materialized: table
       +schema: marts
+      +post-hook: "{{ store_fingerprint() }}"
       +tblproperties:
         write.distribution-mode: none
         write.spark.fanout.enabled: "true"
@@ -46,10 +54,13 @@ models:
     # Tables an application reads for one shop or one buyer at a time. Each
     # model ends with ORDER BY its tenant key, and the table is written without
     # being redistributed, so the rows of one shop sit together and a query for
-    # that shop reads a small part of a file.
+    # that shop reads a small part of a file. The one with millions of rows is also
+    # split by month, and sorted by shop inside each month.
     serving:
       +materialized: table
       +schema: serving
+      +post-hook: "{{ store_fingerprint() }}"
       +tblproperties:
         write.distribution-mode: none
+        write.spark.fanout.enabled: "true"
         write.parquet.row-group-size-bytes: "1048576"

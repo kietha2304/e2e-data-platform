@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- Product ratings per market, top-level category and month.
 SELECT
     r.market_code,

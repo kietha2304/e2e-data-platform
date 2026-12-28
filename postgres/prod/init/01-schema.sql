@@ -9,7 +9,7 @@
 -- triggers (sql/9*.sql), which is much faster than loading into indexed tables.
 --
 -- Every table and column carries a COMMENT. The lakehouse copies them to the
--- bronze and silver tables and DataHub shows them as the definitions of the
+-- bronze and silver tables, where SQL clients show them as the definitions of the
 -- source tables, so keep them current.
 --
 -- Money is in the currency of the market the row belongs to, unless a column

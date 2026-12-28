@@ -16,6 +16,8 @@ ALTER TABLE orders VALIDATE CONSTRAINT orders_logistics_channel_id_fkey;
 ANALYZE orders;
 
 CREATE INDEX checkouts_user_id_idx ON checkouts (user_id);
+-- Deleting an old cart looks up its checkout (ON DELETE SET NULL).
+CREATE INDEX checkouts_cart_id_idx ON checkouts (cart_id) WHERE cart_id IS NOT NULL;
 ALTER TABLE checkouts VALIDATE CONSTRAINT checkouts_user_id_fkey;
 ALTER TABLE checkouts VALIDATE CONSTRAINT checkouts_cart_id_fkey;
 ALTER TABLE checkouts VALIDATE CONSTRAINT checkouts_market_code_fkey;

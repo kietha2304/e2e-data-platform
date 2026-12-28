@@ -160,6 +160,14 @@ WHERE shop_id = %(shop_id)s
 ORDER BY rating_average, rating_count DESC, product_id
 LIMIT %(limit)s"""
 
+# A buyer is found by number only: the table has nothing else to know them by.
+_BUYER_SEARCH = """
+SELECT user_id, market_code, orders
+FROM {t}.buyer_overview
+WHERE %(digits)s = '' OR INSTR(CAST(user_id AS VARCHAR), %(digits)s) = 1
+ORDER BY CASE WHEN CAST(user_id AS VARCHAR) = %(digits)s THEN 0 ELSE 1 END, orders DESC, user_id
+LIMIT %(limit)s"""
+
 _BUYER = """
 SELECT user_id, market_code, currency_code, member_since, orders, completed_orders, total_spent, total_saved,
 coin_balance, favourite_category, last_order_date
@@ -205,6 +213,7 @@ class Queries:
         self._stock_alerts = at(_STOCK_ALERTS)
         self._wallet = at(_WALLET)
         self._ratings = at(_RATINGS)
+        self._buyer_search = at(_BUYER_SEARCH)
         self._buyer = at(_BUYER)
         self._buyer_monthly_spend = at(_BUYER_MONTHLY_SPEND)
         self._buyer_categories = at(_BUYER_CATEGORIES)
@@ -251,6 +260,9 @@ class Queries:
 
     def ratings(self, shop_id: int, limit: int) -> Statement:
         return Statement(self._ratings, {"shop_id": shop_id, "limit": limit})
+
+    def buyer_search(self, digits: str, limit: int) -> Statement:
+        return Statement(self._buyer_search, {"digits": digits, "limit": limit})
 
     def buyer(self, user_id: int) -> Statement:
         return Statement(self._buyer, {"user_id": user_id})

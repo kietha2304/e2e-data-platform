@@ -9,22 +9,22 @@ SUBMIT := $(SPARK_EXEC) spark-submit --driver-memory 512m --conf spark.driver.ho
 JOBS := /opt/platform/spark/jobs
 SOURCE ?= marketplace
 # Every optional group, so that down and clean also reach the ones switched off in .env.
-ALL_PROFILES := --profile airflow --profile cdc --profile datahub --profile traffic --profile starrocks
+ALL_PROFILES := --profile airflow --profile cdc --profile traffic --profile starrocks --profile spark --profile source
 SCHEMA ?= public
 N ?= 5
 
 .DEFAULT_GOAL := help
-.PHONY: help init build up down restart ps logs mem urls passwords clean \
+.PHONY: help init build up up-dashboard down restart ps logs mem urls passwords clean \
         kafka-topics kafka-tail cdc-status \
         sql psql-prod traffic traffic-stop traffic-start \
-        run-batch run-cdc run-silver run-dbt run-maintenance connector cdc-snapshot dags
+        run-batch run-cdc run-silver run-dbt run-maintenance connector cdc-snapshot dags dags-pause
 
 help: ## List the commands
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 # ----------------------------------------------------------------- lifecycle
 
-init: ## Create .env with generated secrets (does nothing if it exists)
+init: ## Check that .env exists
 	@./scripts/init-env.sh
 
 build: init ## Build the Spark, Kyuubi and Airflow images
@@ -33,6 +33,10 @@ build: init ## Build the Spark, Kyuubi and Airflow images
 up: init ## Start everything selected by COMPOSE_PROFILES in .env
 	$(COMPOSE) up -d
 	@$(MAKE) --no-print-directory urls
+
+up-dashboard: init ## Start only the merchant dashboard and what it reads; run make down first if the pipelines are up
+	COMPOSE_PROFILES=starrocks $(COMPOSE) up -d
+	@set -a; . ./.env; set +a; echo "  Insights         http://localhost:$$INSIGHTS_PORT"
 
 down: ## Stop everything, keeping all data
 	$(COMPOSE) $(ALL_PROFILES) down
@@ -52,12 +56,11 @@ urls: ## Print the UIs and where to find their logins
 	@set -a; . ./.env; set +a; \
 	echo ""; \
 	echo "  Airflow          http://localhost:$$AIRFLOW_PORT           user: $$AIRFLOW_ADMIN_USER   password: AIRFLOW_ADMIN_PASSWORD in .env"; \
-	echo "  DataHub          http://localhost:$$DATAHUB_UI_PORT           user: datahub  password: DATAHUB_ADMIN_PASSWORD in .env"; \
 	echo "  RustFS console   http://localhost:$$RUSTFS_CONSOLE_PORT           user: $$RUSTFS_ACCESS_KEY  password: RUSTFS_SECRET_KEY in .env"; \
 	echo "  Spark master     http://localhost:$$SPARK_MASTER_UI_PORT"; \
 	echo "  SQL (JDBC)       jdbc:hive2://localhost:$$SQL_PORT   or: make sql"; \
-	echo "  Insights         http://localhost:$$INSIGHTS_PORT           the merchant dashboard; pick a shop, there is no login"; \
-	echo "  StarRocks        mysql -h 127.0.0.1 -P $$STARROCKS_SQL_PORT -u $$STARROCKS_APP_USER -p   or: make serve-sql   (UI: http://localhost:$$STARROCKS_UI_PORT)"; \
+	echo "  Insights         http://localhost:$$INSIGHTS_PORT           leads to /internal, /seller and /buyer; there is no login"; \
+	echo "  StarRocks        mysql -h 127.0.0.1 -P $$STARROCKS_SQL_PORT -u $$STARROCKS_EXTERNAL_USER -p   or: make serve-sql"; \
 	echo "  Source Postgres  localhost:$$PROD_PG_PORT                    or: make psql-prod"; \
 	echo ""
 
@@ -65,9 +68,9 @@ passwords: ## Print the generated logins for the UIs and databases
 	@set -a; . ./.env; set +a; \
 	echo ""; \
 	echo "  Airflow            $$AIRFLOW_ADMIN_USER / $$AIRFLOW_ADMIN_PASSWORD"; \
-	echo "  DataHub            datahub / $$DATAHUB_ADMIN_PASSWORD"; \
 	echo "  RustFS console     $$RUSTFS_ACCESS_KEY / $$RUSTFS_SECRET_KEY"; \
-	echo "  StarRocks          $$STARROCKS_APP_USER / $$STARROCKS_APP_PASSWORD   (read-only; administrator: root / $$STARROCKS_ROOT_PASSWORD)"; \
+	echo "  StarRocks          $$STARROCKS_EXTERNAL_USER / $$STARROCKS_EXTERNAL_PASSWORD   (reads serving; administrator: root / $$STARROCKS_ROOT_PASSWORD)"; \
+	echo "                     $$STARROCKS_INTERNAL_USER / $$STARROCKS_INTERNAL_PASSWORD   (reads gold and marts)"; \
 	echo "  Source Postgres    $$PROD_PG_USER / $$PROD_PG_PASSWORD   (localhost:$$PROD_PG_PORT, database $$PROD_PG_DB)"; \
 	echo "  Metadata Postgres  $$META_PG_USER / $$META_PG_PASSWORD   (localhost:$$META_PG_PORT)"; \
 	echo ""
@@ -81,8 +84,8 @@ clean: ## Stop everything and DELETE all data (asks first)
 sql: ## Open a SQL prompt on the lakehouse
 	docker exec -it edp-kyuubi-1 kyuubi-beeline -u jdbc:hive2://kyuubi:10009 -n $$USER --silent=true
 
-serve-sql: ## Open a SQL prompt on StarRocks, the serving engine, as the read-only application user
-	@set -a; . ./.env; set +a; docker exec -it -e MYSQL_PWD="$$STARROCKS_APP_PASSWORD" edp-starrocks-1 mysql -h 127.0.0.1 -P 9030 -u "$$STARROCKS_APP_USER" -D lakehouse.serving
+serve-sql: ## Open a SQL prompt on StarRocks, the serving engine, as the read-only user that sees the serving tables
+	@set -a; . ./.env; set +a; docker exec -it -e MYSQL_PWD="$$STARROCKS_EXTERNAL_PASSWORD" edp-starrocks-1 mysql -h 127.0.0.1 -P 9030 -u "$$STARROCKS_EXTERNAL_USER" -D lakehouse.serving
 
 # How the load test is run: MODE=sql asks StarRocks directly, MODE=http goes through the insights API.
 MODE ?= sql
@@ -145,13 +148,22 @@ cdc-snapshot: ## Have Debezium re-read every row of a cdc table: make cdc-snapsh
 run-silver: ## Build silver from bronze (ARGS=--full-refresh rebuilds it from all of bronze)
 	$(SUBMIT) $(JOBS)/build_silver.py --source $(SOURCE) $(ARGS)
 
-run-dbt: ## dbt build of gold, marts and serving, the daily marts included (needs the airflow profile)
-	docker exec edp-airflow-scheduler-1 bash -c 'cd /opt/platform/dbt && /opt/venvs/dbt/bin/dbt build --target-path /opt/platform/state/dbt/target --log-path /opt/platform/state/dbt/logs'
+run-dbt: ## dbt build of gold, marts and serving, the daily marts included (needs the airflow profile; ARGS=--full-refresh rebuilds every fact from all of silver)
+	docker exec edp-airflow-scheduler-1 bash -c 'cd /opt/platform/dbt && /opt/venvs/dbt/bin/dbt build --target-path /opt/platform/state/dbt/target --log-path /opt/platform/state/dbt/logs $(ARGS)'
 
 run-maintenance: ## Compact tables and expire old snapshots
 	$(SUBMIT) $(JOBS)/maintain_tables.py
 
-dags: ## Unpause every DAG
-	@for dag in ingest_$(SOURCE)_batch ingest_$(SOURCE)_cdc transform_gold transform_marts_daily catalog_datahub maintain_lakehouse; do \
+dags: ## Unpause the DAGs (the nightly marts only once gold has been built)
+	@for dag in ingest_$(SOURCE)_batch ingest_$(SOURCE)_cdc transform_gold maintain_lakehouse; do \
 	  docker exec edp-airflow-scheduler-1 airflow dags unpause $$dag >/dev/null 2>&1 && echo "  unpaused $$dag"; \
+	done
+	@# Unpausing starts last night's run at once, which fails while there is no gold to read.
+	@if docker exec edp-airflow-scheduler-1 airflow dags list-runs transform_gold --state success -o plain 2>/dev/null | grep -q '^transform_gold'; then \
+	  docker exec edp-airflow-scheduler-1 airflow dags unpause transform_marts_daily >/dev/null 2>&1 && echo "  unpaused transform_marts_daily"; \
+	else echo "  transform_marts_daily stays paused: run make dags again when transform_gold has succeeded once"; fi
+
+dags-pause: ## Pause every DAG, so that the pipelines stay idle until make dags
+	@for dag in ingest_$(SOURCE)_batch ingest_$(SOURCE)_cdc transform_gold transform_marts_daily maintain_lakehouse; do \
+	  docker exec edp-airflow-scheduler-1 airflow dags pause $$dag >/dev/null 2>&1 && echo "  paused $$dag"; \
 	done

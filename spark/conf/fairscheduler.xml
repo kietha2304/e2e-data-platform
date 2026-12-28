@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!--
+  How queries that run at the same time share the cores of the SQL endpoint.
+  Spark finds this file by its name; spark.scheduler.mode in
+  kyuubi/conf/kyuubi-defaults.conf turns it on. Every query runs in the pool
+  "default". FAIR gives each one an equal share; without this file they would
+  be served in order of arrival, and a small query would wait for a large one.
+-->
+<allocations>
+  <pool name="default">
+    <schedulingMode>FAIR</schedulingMode>
+    <weight>1</weight>
+    <minShare>0</minShare>
+  </pool>
+</allocations>

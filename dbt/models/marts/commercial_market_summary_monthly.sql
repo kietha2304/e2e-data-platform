@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- Each market per month: sales, the people and shops behind them, and what the platform earned.
 WITH orders AS (
     SELECT

@@ -45,7 +45,7 @@ class Directory:
 
     async def _once(self, key, read):
         """Runs read() once for all the requests that need it at the same
-        moment: a page load sends nine requests for one shop together."""
+        moment: opening a tab sends several requests for one shop together."""
         reading = self._reading.get(key)
         if reading is None:
             reading = asyncio.ensure_future(read())

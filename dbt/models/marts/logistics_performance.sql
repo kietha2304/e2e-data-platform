@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- Delivery per market, carrier, service and month.
 SELECT
     market_code,

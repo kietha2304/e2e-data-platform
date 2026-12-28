@@ -7,7 +7,7 @@ An open lakehouse that runs on one machine with Docker Compose. It ingests the o
 
 The source is modelled on Shopee and Lazada: about 6,000 shops selling to 400,000 users in six South-East Asian countries, with checkouts split into one order per shop, cash on delivery, escrow and seller wallets, vouchers and coins, mega-sale days, sellers' advertising, parcels scanned on their way, returns and disputes. A year of history is generated on first start: 36 million rows in 58 tables.
 
-**Contents:** [Architecture](#architecture) · [The data](#the-data) · [Requirements](#requirements) · [Quick start](#quick-start) · [Starting everything again](#starting-everything-again) · [The merchant dashboard](#the-merchant-dashboard) · [Querying](#querying) · [Monitoring](#monitoring) · [Pipelines](#pipelines) · [Ingestion](#ingestion) · [Catalog](#catalog) · [Operations](#operations) · [Current state and known gaps](#current-state-and-known-gaps) · [Security](#security) · [Repository layout](#repository-layout)
+**Contents:** [Architecture](#architecture) · [The data](#the-data) · [Requirements](#requirements) · [Quick start](#quick-start) · [Starting everything again](#starting-everything-again) · [The merchant dashboard](#the-merchant-dashboard) · [Querying](#querying) · [Monitoring](#monitoring) · [Pipelines](#pipelines) · [Ingestion](#ingestion) · [Operations](#operations) · [Current state and known gaps](#current-state-and-known-gaps) · [Security](#security) · [Repository layout](#repository-layout)
 
 ## Architecture
 
@@ -23,12 +23,12 @@ The source is modelled on Shopee and Lazada: about 6,000 shops selling to 400,00
 There is one copy of every table, in Iceberg on RustFS, and one catalog, Polaris, that says where each table is and who may read it. Two engines read it:
 
 - **Spark**, through the SQL endpoint Kyuubi, for the platform's own work and its people: the ingestion jobs, dbt's models, and any query an analyst writes. It can read and write everything.
-- **StarRocks**, for applications: many small queries at once, each about one shop or one buyer. It stores no data and can only read the `gold`, `marts` and `serving` tables. The insights app sends it a fixed set of questions; a seller's browser only ever talks to the app.
+- **StarRocks**, for applications: many small queries at once, each about one shop or one buyer. It stores no data, and the user applications log in as can only read the `serving` tables. The insights app sends it a fixed set of questions; a seller's browser only ever talks to the app.
 
 ### Data flow
 
 ```
-        traffic   stands in for the application, writes every 15 seconds
+        traffic   stands in for the application, writes every 60 seconds
            │
            ▼
  ┌───────────────────┐
@@ -75,11 +75,11 @@ There is one copy of every table, in Iceberg on RustFS, and one catalog, Polaris
  │                 one shop at a time                                               │
  └──────────────────────────────────────────────────────────────────────────────────┘
 
- ┌─ ORCHESTRATION ──────────┐ ┌─ CATALOG ───────────────┐ ┌─ PLATFORM STATE ────────┐
- │  Airflow                 │ │  DataHub (optional)     │ │  postgres-meta          │
- │  schedules and runs      │ │  metadata and lineage   │ │  databases of Polaris,  │
- │  every pipeline above    │ │  of everything above    │ │  Airflow and DataHub    │
- └──────────────────────────┘ └─────────────────────────┘ └─────────────────────────┘
+ ┌─ ORCHESTRATION ───────────────────────┐ ┌─ PLATFORM STATE ─────────────────────┐
+ │  Airflow                              │ │  postgres-meta                       │
+ │  schedules and runs every pipeline    │ │  databases of Polaris and Airflow    │
+ │  above                                │ │                                      │
+ └───────────────────────────────────────┘ └──────────────────────────────────────┘
 ```
 
 Each source table takes one of two routes into the lakehouse, chosen per table in [ingestion/sources.yml](ingestion/sources.yml):
@@ -94,32 +94,27 @@ From bronze onwards both routes are the same.
 | Bronze | `bronze` | Spark | Raw and append-only. Batch tables hold each row version once. CDC tables (`*_cdc`) hold the raw change events. 58 tables. |
 | Silver | `silver` | Spark | One row per primary key, typed, with the source's descriptions. Rows deleted at the source are kept with `_is_deleted = true`. 58 tables, named `marketplace_<table>`. |
 | Gold | `gold` | dbt | The shared dimensional model: 20 dimensions and 37 facts. |
-| Marts | `marts` | dbt | 51 datasets for the marketplace's own teams: 25 rebuilt every hour, 26 every night. |
+| Marts | `marts` | dbt | 51 datasets for the marketplace's own teams: 14 rebuilt with gold through the day, 37 every night. |
 | Serving | `serving` | dbt | 13 tables shaped for the merchant dashboard, one shop or buyer at a time, sorted by shop or user. |
 
 ### How a refresh runs
 
 ```
-   every 10 minutes                           every hour
+   twice an hour, at :25 and :55              every hour
  ┌─ ingest_marketplace_cdc ───────────┐     ┌─ ingest_marketplace_batch ─────────┐
  │  connector   Debezium is capturing │     │  bronze      source → bronze       │
  │  bronze      Kafka → bronze        │     │  silver      bronze → silver       │
  │  silver      bronze → silver       │     │                                    │
  └──────────────────┬─────────────────┘     └──────────────────┬─────────────────┘
-                    │  CDC tables fresh                        │  batch tables fresh
-                    └─────────────────────┬────────────────────┘
-                                          │  once both have happened
+                    │  leaves its changes                      │  every two hours, if silver
+                    │  for the batch load                      │  has changed since the last
+                    └─────────────────────┬────────────────────┘  gold build or a new day began
                                           ▼
                   ┌─ transform_gold ───────────────────────────────┐
-                  │  dbt         builds and tests gold, the hourly │
-                  │              marts and the serving tables      │
-                  │  dbt_docs    hands the results to the catalog  │
-                  └───────────────────────┬────────────────────────┘
-                                          │  gold fresh
-                                          ▼
-                  ┌─ catalog_datahub ──────────────────────────────┐
-                  │  loads DataHub. It has no schedule while       │
-                  │  DataHub is switched off                       │
+                  │  dbt_build        builds and tests gold, the   │
+                  │                   marts for the day and the    │
+                  │                   serving tables               │
+                  │  gold_refreshed   notes that they are fresh    │
                   └────────────────────────────────────────────────┘
 
    every night, 20:00 UTC                     every night, 02:00 UTC
@@ -129,37 +124,35 @@ From bronze onwards both routes are the same.
  │                                    │     │  snapshots, removes orphan files   │
  └────────────────────────────────────┘     └────────────────────────────────────┘
 
-   Every Spark and dbt task takes the one slot of the pool `spark` in turn.
+   The pool `spark` has five slots. A nightly mart takes one; dbt_build and every
+   Spark job take all five, so that they never overlap.
 ```
 
-Airflow has six DAGs. The two ingestion DAGs run on a clock. `transform_gold` starts once both have refreshed silver since its last run, which in practice is once an hour, after the batch load. `catalog_datahub` would follow it, but has no schedule while DataHub is switched off. `transform_marts_daily` and `maintain_lakehouse` run once a night. Schedules and timings are under [Pipelines](#pipelines).
+Airflow has five DAGs. The two ingestion DAGs run on a clock. `transform_gold` starts after a batch load, at most every two hours, and only if silver has changed since the last gold build or a new day has begun (midnight at UTC+7); the log of the batch load's `silver` task gives the reason either way. On a new install it starts as soon as every table has been loaded once. `transform_marts_daily` and `maintain_lakehouse` run once a night. Schedules and timings are under [Pipelines](#pipelines).
 
 ### Services
 
-The core always runs. The other groups are optional and are chosen by `COMPOSE_PROFILES` in `.env`; the default is `airflow,cdc,starrocks`. The definitions are in [compose/](compose/), one file per area: `storage.yml`, `lakehouse.yml`, `streaming.yml`, `airflow.yml`, `serving.yml` and `datahub.yml`.
+The core always runs. The other groups are optional and are chosen by `COMPOSE_PROFILES` in `.env`; the default is `airflow,cdc,starrocks`. A service listed under two groups starts with either. With `starrocks` alone the dashboard runs without the pipelines: `make up-dashboard` does that. The definitions are in [compose/](compose/), one file per area: `storage.yml`, `lakehouse.yml`, `streaming.yml`, `airflow.yml` and `serving.yml`.
 
 | Group | Service | On `localhost` | Memory limit | Keeps its data in |
 |---|---|---|---|---|
 | Core | `postgres-meta` | 5433 | 512 MB | Volume `postgres-meta-data` |
-| | `postgres-prod` | 5434 | 2 GB | Volume `postgres-prod-data` |
 | | `rustfs` | 9000 (S3 API), 9001 (console) | 512 MB | Volume `rustfs-data` |
 | | `polaris` | 8181 | 768 MB | `postgres-meta` |
-| | `spark-master` | 8085 (UI) | 512 MB | Nothing |
-| | `spark-worker` | 8086 (UI) | 2 GB | Nothing |
+| `source`, `airflow`, `cdc`, `traffic` | `postgres-prod` | 5434 | 2 GB | Volume `postgres-prod-data` |
+| `spark`, `airflow` | `spark-master` | 8085 (UI) | 512 MB | Nothing |
+| | `spark-worker` | 8086 (UI) | 2.5 GB | Nothing |
 | | `kyuubi` | 10000 (JDBC), 4040 (Spark UI) | 2.5 GB | Nothing |
 | `cdc` | `kafka` | 29092 | 768 MB | Volume `kafka-data` |
 | | `kafka-connect` | 8083 | 1 GB | Kafka |
 | `airflow` | `airflow-apiserver` | 8080 (UI) | 1.25 GB | `postgres-meta` |
-| | `airflow-scheduler` | | 2.5 GB | `postgres-meta`, and the volumes `airflow-logs`, `dbt-state` and `spark-checkpoints` |
+| | `airflow-scheduler` | | 3.5 GB | `postgres-meta`, and the volumes `airflow-logs`, `dbt-state` and `spark-checkpoints` |
 | | `airflow-dag-processor` | | 768 MB | `postgres-meta` |
-| `starrocks` | `starrocks` | 9030 (SQL, MySQL protocol), 8030 (UI) | 3 GB | Volumes `starrocks-meta` and `starrocks-storage`: its users and the catalog definition, no lakehouse data |
-| | `insights` | 8090 (dashboard and API) | 512 MB | Nothing |
-| `datahub` | `opensearch` | | 1.25 GB | Volume `opensearch-data` |
-| | `datahub-gms` | 8088 (API) | 2 GB | `postgres-meta` and OpenSearch |
-| | `datahub-frontend` | 9002 (UI) | 768 MB | Nothing |
+| `starrocks` | `starrocks` | 9030 (SQL, MySQL protocol) | 3 GB | Volumes `starrocks-meta` and `starrocks-storage`: its users and the catalog definition, no lakehouse data |
+| | `insights` | 8090 (all insights pages) | 512 MB | Nothing |
 | `traffic` | `traffic` | | 64 MB | Nothing |
 
-`datahub` and `traffic` are off by default; [Current state and known gaps](#current-state-and-known-gaps) says why. `kafka` also starts with the `datahub` group, because DataHub sends its internal events through it. The memory limits add up to more than Docker has: each one stops a single service from growing without bound, and none of them protects the total. See **Memory** under [Operations](#operations).
+The memory limits add up to more than Docker has: each one stops a single service from growing without bound, and none of them protects the total. See **Memory** under [Operations](#operations).
 
 ### What each component does
 
@@ -167,7 +160,7 @@ The core always runs. The other groups are optional and are chosen by `COMPOSE_P
 
 | Component | Version | Runs as | What it does here |
 |---|---|---|---|
-| PostgreSQL (source) | 18 | `postgres-prod`, `traffic` | The marketplace's operational database, which the platform ingests. Logical replication is switched on so that Debezium can read its change log. `traffic` stands in for the application and writes to it every 15 seconds, once its script is rewritten for the marketplace. |
+| PostgreSQL (source) | 18 | `postgres-prod`, `traffic` | The marketplace's operational database, which the platform ingests. Logical replication is switched on so that Debezium can read its change log. `traffic` stands in for the application and writes to it every 60 seconds. |
 | Debezium | 3.7.1 | `kafka-connect` | Reads the source's write-ahead log and publishes every insert, update and delete on the CDC tables to Kafka, one topic per table. It is a connector inside a Kafka Connect worker. |
 | Apache Kafka | 4.2.2 | `kafka` | Keeps the change events until the CDC job loads them. One broker. |
 | Apache Spark | 4.1.4 | `spark-master`, `spark-worker` | The processing engine of the platform. The master hands out work and the worker runs it. It runs the ingestion, silver and maintenance jobs that Airflow submits, and every query that arrives through Kyuubi. |
@@ -176,23 +169,21 @@ The core always runs. The other groups are optional and are chosen by `COMPOSE_P
 | Apache Polaris | 1.9.0 | `polaris` | The Iceberg REST catalog. It records which tables exist and where each one's current metadata is, decides who may read or write what, and hands engines short-lived storage credentials. |
 | RustFS | 1.0.6 | `rustfs` | Object storage with an S3 API. It holds every lakehouse file, data and metadata, in the bucket `lakehouse`. |
 | dbt | core 1.12.7, spark 1.11.1 | inside Airflow tasks | Builds the gold, marts and serving tables from silver as SQL models, and tests them. It sends its SQL through Kyuubi. |
-| Cosmos | 1.16.0 | inside Airflow | Turns the dbt project into Airflow tasks: one per model, which builds it and runs its tests, and one per test that compares two models. |
+| Cosmos | 1.16.0 | inside Airflow | Turns the nightly marts of the dbt project into Airflow tasks, one per mart, which builds it and runs its tests. Gold does not use it: one dbt process builds all of it. |
 | Apache Airflow | 3.4.0 | `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor` | Orchestration. The scheduler starts the DAG runs and runs their tasks itself, so Spark drivers and dbt run in its container. The API server serves the UI. The DAG processor reads the DAG files. |
 | StarRocks | 4.1.8 | `starrocks` | The engine for applications. It reads the `gold`, `marts` and `serving` tables through an external catalog on Polaris and runs queries on its own processes, in parallel and with caches. It stores nothing of its own. The all-in-one image runs its two processes in one container: a frontend that plans queries and a backend that runs them. |
 | Insights app | this repository | `insights` | The merchant dashboard and the API behind it, in Python ([apps/insights](apps/insights)). It asks StarRocks a fixed set of questions about one shop at a time. |
-| DataHub | 1.9.1 | `datahub-gms`, `datahub-frontend`, `opensearch` | The catalog: tables, columns, owners, a glossary and lineage. Switched off; its metadata still describes the old shop. |
-| PostgreSQL (metadata) | 18 | `postgres-meta` | The platform's own state, in three databases: `polaris`, `airflow` and `datahub`. It holds no business data. |
+| PostgreSQL (metadata) | 18 | `postgres-meta` | The platform's own state, in two databases: `polaris` and `airflow`. It holds no business data. |
 
-Six more containers run at every start, do one setup task and exit:
+Five more containers run at every start, do one setup task and exit:
 
 | Container | Sets up |
 |---|---|
 | `rustfs-setup` | The `lakehouse` bucket in RustFS |
 | `polaris-bootstrap` | Polaris's realm and root account |
-| `polaris-setup` | The catalog; its namespaces (`bronze`, `silver`, `gold`, `marts`, `serving`, `default`); the roles; and three service accounts: `svc_engine` (Spark and dbt, read and write), `svc_reader` (DataHub, read only) and `svc_serving` (StarRocks, read only, `gold`, `marts` and `serving` only) |
+| `polaris-setup` | The catalog; its namespaces (`bronze`, `silver`, `gold`, `marts`, `serving`, `default`); the roles; and two service accounts: `svc_engine` (Spark and dbt, read and write) and `svc_serving` (StarRocks, read only, `gold`, `marts` and `serving` only) |
 | `airflow-init` | Airflow's database, the admin user and the `spark` pool |
-| `starrocks-setup` | StarRocks's root password on a new install, the external catalog `lakehouse` on Polaris, and the read-only user `app` that the insights app logs in as |
-| `datahub-system-update` | DataHub's tables, Kafka topics and search indices |
+| `starrocks-setup` | StarRocks's root password on a new install, the external catalog `lakehouse` on Polaris, and two read-only users: `insights_external`, which reads `serving` and which the insights app logs in as, and `insights_internal`, which reads `gold` and `marts` and which its internal page logs in as |
 
 ## The data
 
@@ -235,11 +226,23 @@ Page views, searches and ad impressions are not stored one by one: a real market
 
 Where the generator simplifies, its files say so: an order returned in full ends cancelled; carts are kept for 30 days; prices change at most once a year per variant outside promotions.
 
-The `traffic` service is meant to keep the marketplace trading while the platform runs. Its script, [scripts/traffic.sql](scripts/traffic.sql), has not been rewritten for the marketplace yet, so the group is off and the source does not change after it is generated. See [Current state and known gaps](#current-state-and-known-gaps).
+**How the data gets there.** In two parts, one after the other:
+
+| | Initial data | Simulated traffic |
+|---|---|---|
+| What | A year of history, up to the moment of the first start | What happens from then on |
+| Where | [postgres/prod/init](postgres/prod/init), plain SQL | [scripts/traffic.sql](scripts/traffic.sql), run by the `traffic` service |
+| When | Once, when the `postgres-prod` volume is created | Every 60 seconds while the service runs (`TRAFFIC_INTERVAL_SECONDS` in `.env`), as the application's own database account |
+| How it reaches the lakehouse | The first load reads every row | The hourly batch runs pick up rows by their timestamps; Debezium sends every change of the CDC tables, deletes included |
+| Settings in `.env` | `SEED_SCALE` | `traffic` in `COMPOSE_PROFILES`, `TRAFFIC_INTERVAL_SECONDS` |
+
+A round of traffic does two things. Orders that are already there move on: they are paid or expire, are packed, scanned, delivered, refused, returned, completed and settled. And new things happen: ad clicks, carts, checkouts, reviews, chats, tickets, users, price changes, live streams, campaigns, shops and listings. At scale 1 that is about 0.6 checkouts a round, more in the evening and three to five times as many on a double day. Buyers, shops and products are drawn from past sales, so new sales have the shape of the seeded ones. After a break the backlog of due steps is worked off over the next rounds, but no orders are placed for the time that was missed.
+
+`make traffic` follows it, `make traffic-stop` and `make traffic-start` pause and resume it. A busier round, for a demonstration: `PGOPTIONS='-c marketplace.traffic_boost=20'` in front of the `psql` call. The simulator creates no new ad campaigns, expires no coins and closes no shops.
 
 ### Gold, marts and serving
 
-Every model, and every column of every model, is described in the `_*__models.yml` file of its folder under [dbt/models](dbt/models), with 480 tests between them. Amounts are in the market's currency and, wherever markets are added up, also in US dollars at the day's rate. Days are calendar days in the market's own time zone. A sale is an order that was paid for, or is to be paid on delivery, and was not cancelled.
+Every model, and every column of every model, is described in the `_*__models.yml` file of its folder under [dbt/models](dbt/models). 36 critical tables have a check, `one_row_per`: no row is repeated, and no key or date is empty. Amounts are in the market's currency and, wherever markets are added up, also in US dollars at the day's rate. Days are calendar days in the market's own time zone. A sale is an order that was paid for, or is to be paid on delivery, and was not cancelled.
 
 **Gold** is the dimensional model.
 
@@ -255,18 +258,18 @@ Every model, and every column of every model, is described in the `_*__models.ym
 | Trust and service (6) | `fct_product_reviews`, `fct_chats`, `fct_support_tickets`, `fct_penalty_points`, `fct_shop_follows`, `fct_search_keywords_daily` |
 | Daily per shop and product (2) | `fct_shop_daily`, `fct_product_daily` |
 
-**Marts**, for the marketplace's own teams.
+**Marts**, for the marketplace's own teams. The name starts with the department a mart is for.
 
-| For | Every hour | Every night |
+| For | With gold, every two hours | Every night |
 |---|---|---|
-| Commercial | `kpi_daily`, `market_summary_monthly`, `order_funnel_daily`, `new_vs_returning_daily`, `category_performance`, `campaign_performance`, `revenue_daily` | `executive_summary_monthly`, `brand_performance`, `product_performance`, `traffic_funnel_daily`, `cancellation_analysis`, `cod_performance` |
-| Sellers | `shop_health`, `seller_cohorts`, `seller_concentration`, `listing_moderation` | `seller_onboarding_funnel`, `shop_type_performance`, `cross_border_performance`, `fulfilment_sla`, `chat_response_performance` |
-| Buyers | `buyer_cohort_retention`, `buyer_segments` | `buyer_lifetime_value`, `user_growth_daily`, `cart_abandonment` |
-| Marketing | `voucher_performance`, `affiliate_performance`, `live_performance` | `voucher_funnel`, `coin_economy_monthly`, `affiliate_leaderboard`, `shop_promotion_performance`, `price_change_activity` |
-| Advertising | `ads_performance_daily`, `advertiser_summary` | `ad_keyword_performance` |
-| Logistics | `logistics_performance`, `returns_by_reason` | `dispute_analysis`, `inventory_health`, `fulfilment_centre_activity` |
-| Finance | `settlement_reconciliation`, `payment_method_mix` | `seller_payouts_monthly`, `shipping_subsidy`, `payment_failure_analysis` |
-| Service | `support_overview_weekly`, `ratings_summary`, `search_trends_weekly` | |
+| Commercial (10) | `commercial_kpi_daily`, `commercial_order_funnel_daily`, `commercial_search_trends_weekly` | `commercial_brand_performance`, `commercial_cancellation_analysis`, `commercial_category_performance`, `commercial_executive_summary_monthly`, `commercial_market_summary_monthly`, `commercial_product_performance`, `commercial_traffic_funnel_daily` |
+| Sellers (9) | `seller_cohorts`, `seller_concentration`, `seller_shop_health` | `seller_chat_response_performance`, `seller_cross_border_performance`, `seller_fulfilment_sla`, `seller_listing_moderation`, `seller_onboarding_funnel`, `seller_shop_type_performance` |
+| Growth (6) | `growth_buyer_cohort_retention`, `growth_buyer_segments`, `growth_new_vs_returning_daily` | `growth_buyer_lifetime_value`, `growth_cart_abandonment`, `growth_users_daily` |
+| Marketing (9) | `marketing_campaign_performance` | `marketing_affiliate_leaderboard`, `marketing_affiliate_performance`, `marketing_coin_economy_monthly`, `marketing_live_performance`, `marketing_price_change_activity`, `marketing_shop_promotion_performance`, `marketing_voucher_funnel`, `marketing_voucher_performance` |
+| Advertising (3) | `ads_advertiser_summary`, `ads_performance_daily` | `ads_keyword_performance` |
+| Logistics (5) | | `logistics_dispute_analysis`, `logistics_fulfilment_centre_activity`, `logistics_inventory_health`, `logistics_performance`, `logistics_returns_by_reason` |
+| Finance (7) | `finance_revenue_daily` | `finance_cod_performance`, `finance_payment_failure_analysis`, `finance_payment_method_mix`, `finance_seller_payouts_monthly`, `finance_settlement_reconciliation`, `finance_shipping_subsidy` |
+| Customer support (2) | `support_overview_weekly` | `support_ratings_summary` |
 
 A mart is moved to the night by `{{ config(tags=['daily']) }}` at the top of its file.
 
@@ -280,7 +283,7 @@ A mart is moved to the night by `{{ config(tags=['daily']) }}` at the top of its
 
 ### How the tables are laid out
 
-dbt rebuilds gold, marts and serving in full on every run, so how rows lie in the files is decided by the order they are written in, and every model ends with an `ORDER BY`:
+dbt writes gold, marts and serving anew on every run, whole tables or, for 25 of them, whole months. How rows lie in the files is therefore decided by the order they are written in, and every model ends with an `ORDER BY`:
 
 - **The 21 largest facts** (orders, order lines, checkouts, payments, status changes, parcels and scans, settlements, wallet, carts, stock movements, ad clicks and daily results, traffic, chats, coins, voucher claims and uses, follows, and the two daily facts) are partitioned by the month of their date, and sorted inside each month by market and then by the shop or user they are about.
 - **Every other gold and marts table** is sorted by its key.
@@ -295,31 +298,33 @@ Silver is partitioned by day or month where a table is large (`partition_by` in 
 - Docker Desktop with **12 GB of memory** (Settings → Resources). The default stack needs nearly all of it; **Memory** under [Operations](#operations) has the numbers and how to run with less.
 - About 20 GB of disk for images and about 13 GB for data at full size.
 - `make`.
+- A `.env` file in the repository root, copied from an existing install. It holds every setting and secret, and the repository has no template for it.
 
 ## Quick start
 
 ```bash
-make up      # creates .env with generated secrets, builds images, starts everything
+make up      # needs a .env; builds images, starts everything
 make dags    # unpauses the DAGs; the pipelines then run on their own
 make urls    # lists the UIs
 ```
 
 The first `make up` builds the Spark, Kyuubi, Airflow and insights images and takes several minutes. It returns once the containers are started. On a new install the source database then generates the marketplace, about 4 minutes at full size; `make ps` shows `postgres-prod` as healthy when it is done, and the services that need it start after it.
 
-After `make dags` the first load takes about 50 minutes at full size: ingestion reads every row into bronze and silver (batch 7 minutes, CDC 13), then `transform_gold` builds gold, the hourly marts and the serving tables (36 minutes the first time). The dashboard has data once that run has finished. The nightly marts follow at 20:00 UTC; to have them sooner, trigger `transform_marts_daily` in Airflow. For a quick try, set `SEED_SCALE=0.05` in `.env` before the first `make up`: everything then loads in a few minutes.
+After `make dags` the first load takes about 50 minutes at full size: ingestion reads every row into bronze and silver (batch 7 minutes, CDC 13), then `transform_gold` builds gold, 14 of the marts and the serving tables (36 minutes the first time). The dashboard has data once that run has finished. The nightly marts follow at 20:00 UTC; to have them sooner, trigger `transform_marts_daily` in Airflow. For a quick try, set `SEED_SCALE=0.05` in `.env` before the first `make up`: everything then loads in a few minutes.
 
 | UI | Address | Login |
 |---|---|---|
-| Merchant dashboard | http://localhost:8090 | none: pick a shop |
+| Insights, front page | http://localhost:8090 | none |
+| Merchant dashboard | http://localhost:8090/seller | none: pick a shop |
+| Buyer page | http://localhost:8090/buyer | none: pick a buyer |
+| Internal page | http://localhost:8090/internal | none: keep it inside the company |
 | Airflow | http://localhost:8080 | `admin` / `AIRFLOW_ADMIN_PASSWORD` in `.env` |
-| StarRocks | http://localhost:8030 | `root` / `STARROCKS_ROOT_PASSWORD` in `.env` |
 | Spark master | http://localhost:8085 | none |
 | RustFS console | http://localhost:9001 | `rustfsadmin` / `RUSTFS_SECRET_KEY` in `.env` |
-| DataHub (when switched on) | http://localhost:9002 | `datahub` / `DATAHUB_ADMIN_PASSWORD` in `.env` |
 
 `make passwords` prints every login. Query the lakehouse with `make sql` (Spark) or `make serve-sql` (StarRocks); the source database is on `localhost:5434` (`make psql-prod`).
 
-`make init`, which `make up` runs first, creates `.env` from [.env.example](.env.example) with generated secrets. On an existing `.env` it changes nothing, but adds any setting that `.env.example` has gained since, with a generated value where it is a secret.
+`make init`, which `make up` runs first, checks that `.env` exists. The repository has no template for it, so a new install needs a `.env` copied from an existing one.
 
 ## Starting everything again
 
@@ -338,8 +343,8 @@ To bring the platform up step by step, run these from the repository root, in th
 
 | # | Command | What it starts | Then you can |
 |---|---|---|---|
-| 0 | `make build` | Nothing yet. Creates `.env` if it is missing and builds the Spark, Kyuubi and Airflow images. Needed on a new machine, after deleting the images, or after editing [docker/Dockerfile](docker/Dockerfile). | |
-| 1 | `docker compose up -d --wait postgres-meta` | The metadata database of Polaris, Airflow and DataHub | |
+| 0 | `make build` | Nothing yet. Checks that `.env` exists and builds the Spark, Kyuubi, Airflow and insights images. Needed on a new machine, after deleting the images, or after editing [docker/Dockerfile](docker/Dockerfile) or [apps/insights](apps/insights). | |
+| 1 | `docker compose up -d --wait postgres-meta` | The metadata database of Polaris and Airflow | |
 | 2 | `docker compose up -d --wait postgres-prod` | The source database. On a new install it generates the marketplace first and returns when all of it is loaded, after about 4 minutes. | `make psql-prod` |
 | 3 | `docker compose up -d --wait rustfs` | Object storage | Open the console, http://localhost:9001 |
 | 4 | `docker compose up -d --wait polaris polaris-setup` | The catalog. `rustfs-setup` and `polaris-bootstrap` run first; `polaris-setup` runs once Polaris is up. | |
@@ -349,10 +354,10 @@ To bring the platform up step by step, run these from the repository root, in th
 | 8 | `docker compose up -d --wait kafka` | The Kafka broker | `make kafka-topics` |
 | 9 | `docker compose up -d --wait kafka-connect` | Kafka Connect with Debezium | `make connector`, then `make cdc-status` |
 | 10 | `docker compose up -d --wait airflow-apiserver` | Airflow's UI and API. `airflow-init` runs first. | Open http://localhost:8080 |
-| 11 | `docker compose up -d --wait airflow-dag-processor` | The process that reads the DAG files | See the six DAGs in the UI |
+| 11 | `docker compose up -d --wait airflow-dag-processor` | The process that reads the DAG files | See the five DAGs in the UI |
 | 12 | `docker compose up -d --wait airflow-scheduler` | The scheduler, which also runs the tasks | |
 | 13 | `docker compose up -d --wait starrocks starrocks-setup` | StarRocks, then its catalog and users | `make serve-sql` |
-| 14 | `docker compose up -d --wait insights` | The merchant dashboard. Built from [apps/insights](apps/insights) on the first start. | Open http://localhost:8090 |
+| 14 | `docker compose up -d --wait insights` | The insights app: the internal, seller and buyer pages | Open http://localhost:8090 |
 | 15 | `make dags` | Nothing new. Unpauses the DAGs so the pipelines run. | Watch the runs in Airflow |
 
 Notes on the steps:
@@ -360,31 +365,39 @@ Notes on the steps:
 - **Step 9.** `make connector` registers the Debezium connector and needs step 7. If you skip it, the first run of `ingest_marketplace_cdc` registers it. Debezium captures changes from that moment on; a table's existing rows are loaded by the first run of that DAG.
 - **Step 13.** StarRocks takes about half a minute to turn healthy. The dashboard answers once `transform_gold` has built the serving tables.
 - **Step 15.** Airflow remembers which DAGs are unpaused, so this is needed only on a new install or after `make clean`. Running it again does no harm.
-- **Groups.** Steps 1 to 7 are the core. Steps 8 and 9 are the `cdc` group, 10 to 12 `airflow`, 13 and 14 `starrocks`, the same names as in `COMPOSE_PROFILES`. `datahub` (`opensearch`, `datahub-gms`, `datahub-frontend`) and `traffic` are left out on purpose for now.
+- **Groups.** Steps 1, 3 and 4 are the core. Step 2 is the `source` group and steps 5 to 7 are `spark`; both also start with `airflow`. Steps 8 and 9 are the `cdc` group, 10 to 12 `airflow`, 13 and 14 `starrocks`, the same names as in `COMPOSE_PROFILES`. `traffic` is left out on purpose for now.
 - **Stopping one service.** `docker compose stop <service>` stops it and keeps its data. Its command above starts it again.
+
+## The internal page
+
+http://localhost:8090/internal is for the marketplace's own teams: nine tabs (overview, commercial, growth, sellers, marketing, advertising, logistics, finance, support) with 53 cards on 46 of the marts. Two filters apply to the whole page: one market or all six, and this month or the last 3, 6 or 12. Cards that show something else, such as the last 90 days, say so beside their title, and each card names its mart and when it was built.
+
+The same `insights` service serves all three pages. The internal one logs in to StarRocks as a user of its own (`insights_internal`, which reads `gold` and `marts`); the seller and buyer pages use `insights_external`, which cannot. It shows no buyer's name or contact details. There is no login: before anyone outside the company can reach that address, `/internal/` needs one.
 
 ## The merchant dashboard
 
-http://localhost:8090 is the page a seller would open in their seller centre to see how their shop is doing. There is no login in this demo: a picker stands in for it, and searches the 5,992 shops by name or id.
+http://localhost:8090/seller is the page a seller would open in their seller centre to see how their shop is doing. There is no login in this demo: a picker stands in for it, and searches the 5,992 shops by name or id.
 
 ### What it shows
 
-| Section | What it shows |
+| Tab | What it shows |
 |---|---|
-| Header | The shop's name, type (standard, preferred or mall), market and currency, rating, followers, active products, the month it joined, penalty points this quarter, and the day the figures run to |
-| Tiles | Sales and orders today, over the last 7 days and over the last 30, each with the change against the period before |
-| Sales | A daily trend of sales and orders, with totals and the change against the previous period of the same length |
-| Top products | Units, sales, views and visitors per product |
-| Traffic | The funnel from visits to add-to-carts to orders, and the conversion rate |
-| Advertising | Spend, clicks, orders and sales from ads, by kind of campaign, and the return on ad spend |
-| Operations | Late shipment rate, non-fulfilment rate and chat response rate against the marketplace's thresholds (under 10%, under 5%, over 80%) |
-| Stock alerts | Variants that are out of stock or running low, with how many days of sales the stock covers |
-| Wallet | The balance, money still in escrow, ad credit left, and the money in and out per day |
-| Ratings | Stars per product, and how many reviews the seller answered |
+| Overview | The shop's type, status, rating, followers, active products and penalty points; sales and orders today, over the last 7 days and over the last 30, each with the change against the period before; the daily sales trend; variants that are out of stock or running low |
+| Sales | The best products, and the funnel from visits to add-to-carts to orders |
+| Customers | Stars, how many reviews the seller answered, and the lowest rated products |
+| Marketing | Advertising: spend, clicks, orders and sales by kind of campaign, and the return on ad spend |
+| Service | Late shipment rate, non-fulfilment rate and chat response rate against the marketplace's thresholds (under 10%, under 5%, over 80%) |
+| Money | The balance, money still in escrow, ad credit left, and the money in and out per day |
+
+A tab asks its questions when it is opened, not before.
 
 **Period.** The sections that cover a period open on the **last 7 days**. The buttons switch to 30 or 90 days, and the From and To dates choose any range of up to 366 days. Ranges run up to the shop's "today", which is the newest day the serving tables hold for its market, not the clock: a dashboard read a few hours after the last pipeline run still shows whole days. A change against the previous period is left blank when that period starts before the history does.
 
 Every figure is in the shop's own currency. Sales never include cancelled orders. A small line at the foot of the page shows how many questions the page asked and how long each took.
+
+### The buyer page
+
+http://localhost:8090/buyer is what one buyer sees of their own shopping: orders, what they paid and saved, coins, spending month by month and by category. The picker finds a buyer by number. The page shows no name, address or contact details, and none of them is in the tables this app can read.
 
 ### How a question is answered
 
@@ -402,6 +415,7 @@ The page asks the API, never the engine. The API ([apps/insights/app](apps/insig
 | `GET /api/shops/{shop_id}/products` | A period, `limit` (1 to 50) |
 | `GET /api/shops/{shop_id}/stock-alerts` | `limit` (1 to 100) |
 | `GET /api/shops/{shop_id}/ratings` | `limit` (1 to 50) |
+| `GET /api/buyers` | `q` (the first digits of a number), `limit` (1 to 50) |
 | `GET /api/buyers/{user_id}/overview`, `/monthly-spend`, `/categories` | `months` (1 to 36), `limit` |
 | `GET /healthz` | 200 when StarRocks answers within 3 seconds |
 
@@ -419,10 +433,11 @@ Measured on 2026-11-29 on the development machine (16 GB, 12 GB for Docker), wit
 | 50 | 297 | 152 ms | 314 ms | 256 | 177 ms | 372 ms |
 | 100 | 190 | 396 ms | 1,347 ms | 215 | 422 ms | 915 ms |
 
-So on this laptop StarRocks answers about 300 to 360 dashboard questions a second, which is 35 to 40 complete page loads a second, with most answers well under a tenth of a second up to about 25 sellers at once. Beyond that it is saturated: answers wait for one another and throughput falls. The load-test client never used more than 4% of a core, so the engine was the limit.
+So in these runs StarRocks answered about 300 to 360 dashboard questions a second at its best, which is 35 to 40 complete page loads a second, with most answers well under a tenth of a second up to about 25 sellers at once. Beyond that it is saturated: answers wait for one another and throughput falls. The load-test client never used more than 4% of a core, so the engine was the limit.
 
 What these numbers do not cover:
 
+- **How much they vary.** A shorter repeat straight to StarRocks on the same day, 12 seconds per level, gave 171, 177 and 226 questions a second at 10, 25 and 50 sellers: between half and three quarters of the figures above. The cause has not been looked into, so read the table as what the laptop can reach, not what it always gives.
 - **The pipelines running at the same time.** StarRocks shares the laptop's CPUs with Spark. An earlier measurement on the old data, with ingestion, maintenance and dbt all running, gave about 52 small queries a second at about a second each, a tenth of the quiet figure. Measured on the marketplace's tables, it has not been.
 - **Sizing.** StarRocks runs here in one container capped at 3 GB, a 768 MB frontend heap and a 1.5 GB backend. On real servers it would have several backends; nothing here says how it scales.
 
@@ -436,12 +451,12 @@ To measure again: `make loadtest` (straight to StarRocks) or `make loadtest MODE
 
 ```sql
 SELECT market_code, date_day, orders, gmv_usd, cancellation_rate, cod_share, revenue_usd
-FROM marts.kpi_daily
+FROM marts.commercial_kpi_daily
 WHERE date_day >= DATE_SUB(CURRENT_DATE(), 7)
 ORDER BY market_code, date_day;
 
 SELECT month_start, orders, buyers, selling_shops, gmv_usd, revenue_usd, take_rate
-FROM marts.executive_summary_monthly
+FROM marts.commercial_executive_summary_monthly
 ORDER BY month_start DESC
 LIMIT 6;
 
@@ -459,9 +474,9 @@ The endpoint is Apache Kyuubi, which runs the queries on the Spark cluster. Thre
 - **A query can wait for the cluster.** Reading a table needs the cluster's one executor. While an ingestion or maintenance job has it, a query waits until that job ends, usually a minute or two.
 - **The application can restart under you.** It exits when its heap fills, and it is the process Linux ends first when Docker runs out of memory. The call in progress fails, and calls keep failing until a new application is up, about a minute later. Reconnect and send the query again.
 
-### StarRocks, for quick reads of gold, marts and serving
+### StarRocks, for quick reads of the serving tables
 
-`make serve-sql` opens a prompt on StarRocks as the read-only user `app`. Any MySQL client or driver works: host `127.0.0.1`, port `9030`, user `app`, password `STARROCKS_APP_PASSWORD` from `.env`. Tables are named `lakehouse.<namespace>.<table>`.
+`make serve-sql` opens a prompt on StarRocks as the read-only user `insights_external`. Any MySQL client or driver works: host `127.0.0.1`, port `9030`, user `insights_external`, password `STARROCKS_EXTERNAL_PASSWORD` from `.env`. Tables are named `lakehouse.<namespace>.<table>`.
 
 ```sql
 SELECT shop_id, shop_name, market_code, sales_7d, orders_7d, rating_average
@@ -475,7 +490,7 @@ WHERE shop_id = 113 AND order_date >= '2026-11-01'
 ORDER BY order_date;
 ```
 
-StarRocks sees only `gold`, `marts` and `serving`. It lists the names of the other namespaces, but Polaris refuses to open anything in them, and StarRocks refuses any write from `app`.
+`insights_external` can read `serving` and nothing else: StarRocks does not list the other namespaces to it, and refuses it their tables and any write. `insights_internal` (password `STARROCKS_INTERNAL_PASSWORD`) is the same for `gold` and `marts`; `gold.dim_users` holds names, emails and phone numbers. For the layers below, use the SQL endpoint (`make sql`). StarRocks's administrator, `root`, can also read `gold` and `marts`; Polaris refuses StarRocks everything in `bronze` and `silver`.
 
 ### The source database
 
@@ -489,7 +504,6 @@ There is no single dashboard. Each tool shows its own part:
 |---|---|
 | Pipeline runs, task logs, retries | Airflow, http://localhost:8080 |
 | Spark jobs and SQL queries | Spark master, http://localhost:8085. Queries from dbt and SQL clients: http://localhost:4040, while the SQL endpoint's Spark application is running |
-| StarRocks queries, sessions and settings | http://localhost:8030 |
 | Files in the lakehouse | RustFS console, http://localhost:9001 |
 | Service health and memory | `make ps`, `make mem`, `make logs s=<service>` |
 | CDC: connector state, how far Debezium is behind, topic sizes | `make cdc-status` |
@@ -503,32 +517,45 @@ Tools on your machine can reach Kafka at `localhost:29092`.
 | DAG | Runs | What it does |
 |---|---|---|
 | `ingest_marketplace_batch` | Hourly | The 46 batch tables: source → bronze → silver |
-| `ingest_marketplace_cdc` | Every 10 minutes | Checks the Debezium connector, then the 12 CDC tables: Kafka → bronze → silver |
-| `transform_gold` | After both ingestion DAGs have refreshed silver (hourly in practice) | dbt models and tests for gold, the hourly marts and serving: 95 models, 124 tasks. Cosmos renders each model, with its tests, as its own task, so one can fail, be read and be retried on its own |
-| `transform_marts_daily` | Nightly, 20:00 UTC, after midnight in all six markets | dbt models and tests for the 26 marts tagged `daily` |
-| `catalog_datahub` | After `transform_gold`, when DataHub is switched on | Loads the glossary, the organisation, metadata, ownership and lineage into DataHub |
+| `ingest_marketplace_cdc` | Twice an hour, at :25 and :55 | Checks the Debezium connector, then the 12 CDC tables: Kafka → bronze → silver |
+| `transform_gold` | After every second hourly batch load, if silver has changed since the last gold build or a new day has begun | dbt models and tests for gold, the 14 marts for the day and serving: 84 models in one dbt process, five at a time (`GOLD_THREADS` in [airflow/dags/transform.py](airflow/dags/transform.py)). The log of `dbt_build` shows each model as it starts and ends. A retry repeats only the models that failed and those that wait for them |
+| `transform_marts_daily` | Nightly, 20:00 UTC, after midnight in all six markets | dbt models and tests for the 37 marts tagged `daily`, then marks the `marts` asset as refreshed. Then `nightly_checks`, the tests that only warn |
 | `maintain_lakehouse` | Nightly, 02:00 UTC | Compacts small files, expires old snapshots, removes unreferenced files |
 
-All Spark and dbt tasks share an Airflow pool with one slot, so heavy work never overlaps, and the Spark worker has memory for one executor at a time. dbt tasks rank ahead of ingestion tasks waiting for the slot, so a dbt run goes through in one piece.
+The DAGs signal each other through Airflow assets, listed under Assets in the Airflow UI with the time and the run of each refresh:
 
-**Measured at full size**, on the first load after a new install, with the pipelines starting together:
+| Asset | Refreshed by | Starts |
+|---|---|---|
+| `silver_marketplace` | `ingest_marketplace_batch`, when gold is due; on a new install, the load that completes silver | `transform_gold` |
+| `gold`, `serving` | `transform_gold` | Nothing; they show when each layer was last refreshed |
+| `marts` | `transform_gold` for the marts it builds, `transform_marts_daily` for the nightly ones | Nothing |
 
-| Run | Time |
-|---|---|
-| `ingest_marketplace_batch` | 7.0 minutes: bronze 2.6, silver 2.9 |
-| `ingest_marketplace_cdc` | 13.3 minutes, the existing rows read straight from the source |
-| `maintain_lakehouse` | 3.8 minutes |
-| `transform_gold` | 36 minutes. The slowest models: `fct_parcel_scans` 2.6 minutes, `fct_order_status_changes` 2.6, `fct_order_items` 1.8, `buyer_overview` 1.3, `fct_orders` 1.2 |
+All Spark and dbt tasks share the Airflow pool `spark`, which has five slots. A nightly mart takes one, so up to five are built side by side. The gold build, which builds five models at a time in one process, and every ingestion or maintenance job take all five: the Spark worker has memory for one executor at a time, and silver must not change while dbt reads it. dbt tasks rank ahead of ingestion tasks waiting for the slots, so a dbt run goes through in one piece. The number of slots is set in two places that must agree: `SPARK_POOL_SLOTS` in [airflow/dags/platform_tasks.py](airflow/dags/platform_tasks.py) and `airflow pools set` in [compose/airflow.yml](compose/airflow.yml).
 
-Routine runs, once the first load is done, have not been timed at full size. At 5% size the whole dbt project, all 121 models and 480 tests, builds in 8.5 minutes.
+**Measured at full size.** The ingestion and maintenance times are from 2026-11-28, from a new install with the pipelines starting together; they run from the start of a DAG run to its end, so they include waiting for the slots. The gold and nightly times are from 2026-12-28, with the simulator running and the machine otherwise quiet.
 
-Tables refresh at different speeds, so gold can briefly hold an order whose user, shop, product or voucher has not arrived yet (orders come by CDC within minutes, the others with the hourly batch). The dbt checks that compare such a fact with its dimension therefore warn instead of failing; the gap closes on the next batch load.
+| Run | First run | Later runs |
+|---|---|---|
+| `ingest_marketplace_batch` | 7.0 minutes: bronze 2.6, silver 2.9 | 1.1 to 3.0 minutes when the slot was free |
+| `ingest_marketplace_cdc` | 13.3 minutes, the existing rows read straight from the source: bronze 1.6, silver 4.8 | 2.3 minutes of work in the one later run that completed |
+| `transform_gold` | 36 minutes, before the changes of [PLAN.md](PLAN.md) section 12.11 | 14.8 minutes. The slowest models: `dim_buyers` 2.9 minutes, `buyer_overview` 2.4, `buyer_category_spend` 2.4, `fct_shop_daily` 2.3, `fct_order_status_changes` 2.2 |
+| `transform_marts_daily` | 11.8 minutes for the 37 marts, then about a minute for the checks | |
+| `maintain_lakehouse` | 3.8 minutes, 1.5 of them work. It ran before silver was built, so a routine night will take longer | Not measured |
+
+While gold is being built, every two hours, ingestion waits. Spark's four cores are then 89% busy and the whole machine is close to its limit, so more models at a time would not make it faster; heavy queries on StarRocks at the same moment make it slower.
+
+Tables refresh at different speeds, so gold can briefly hold an order whose user, shop, product or voucher has not arrived yet (orders come by CDC within minutes, the others with the hourly batch). The dbt checks that compare such a fact with its dimension therefore warn instead of failing, and run once a night (`nightly_checks` in `transform_marts_daily`); the gap closes on the next batch load.
 
 **What keeps a refresh cheap:**
 
 - The silver build remembers the last bronze snapshot it read and reads only what was appended after it.
 - Large silver tables are partitioned by day or month, so a merge rewrites the files of the few days it touches.
-- Gold, marts and serving are rebuilt in full every run, laid out as described under [How the tables are laid out](#how-the-tables-are-laid-out). Turning the largest facts into incremental models again is the obvious next step if the hourly run gets too long.
+- Gold is built at most every two hours, and only when it would change: `transform_gold` does not start if no silver table has changed since its last run and the day is the same. How often is `GOLD_EVERY` in [airflow/dags/gold_refresh.py](airflow/dags/gold_refresh.py).
+- 25 tables (15 facts, 4 marts and 6 serving tables) replace only the months that can have changed. Each names what its rows depend on, and the run starts at the earliest month a change can have touched, so a late refund, a corrected exchange rate or a product moved to another category still reaches the old months. The result is the same as a full rebuild. After a change to a model's SQL, or to a model it reads from, the next run rebuilds it in full by itself. [dbt/macros/incremental.sql](dbt/macros/incremental.sql) explains how; `make run-dbt ARGS=--full-refresh` forces a full rebuild of everything.
+- The other gold tables, the marts and the other serving tables are rebuilt in full, laid out as described under [How the tables are laid out](#how-the-tables-are-laid-out). Most take a few seconds.
+- Marts that only hold monthly totals are built once a night, and the 28 tests that only warn, one per link from a fact to a dimension, run then too.
+- Only 36 critical tables are checked in a gold run, with one query each ([dbt/tests/generic/one_row_per.sql](dbt/tests/generic/one_row_per.sql)): the dimensions, the facts that carry orders and money, the two daily facts and the overview tables of shops and buyers. 351 checks took almost half of the work of a run. An unexpected status value, or an empty column that is not a key or a date, is no longer noticed.
+- `make run-dbt` and the nightly checks warn (`model_conventions`) when a model sorts by a calculated time, is incremental without a partition per month, or reads from a mart. The first two made runs slow or unsafe before.
 
 ## Ingestion
 
@@ -537,7 +564,7 @@ Tables refresh at different speeds, so gold can briefly hold an order whose user
 | | Batch (default) | CDC |
 |---|---|---|
 | How | Reads rows changed since the last run, by `watermark_column` | Reads the database's change log through Debezium |
-| Freshness | The DAG schedule (hourly) | The DAG schedule (10 minutes) |
+| Freshness | The DAG schedule (hourly) | The DAG schedule (twice an hour). Gold is built every two hours at most, so loading more often would not make it fresher |
 | Hard deletes | Seen only for tables without a watermark, which are reloaded in full | Captured |
 | First load | Reads the whole table, a large one in parallel key ranges | Reads the whole table the same way; Debezium only ever sends changes |
 | Use it for | Most tables | Large tables that change often, tables where deletes matter |
@@ -565,7 +592,7 @@ Column types for CDC tables are read from the source table, so there is nothing 
 
 ### Add a model
 
-Add a `.sql` file under [dbt/models](dbt/models), in `gold`, `marts` or `serving`, and describe it in the folder's `.yml` file: a description for the model and every column, and its tests. A composite key is tested with `unique_combination` ([dbt/tests/generic](dbt/tests/generic)). End the model with an `ORDER BY`, and give a fact of more than about a million rows `{{ config(partition_by=['months(<date>)']) }}`. A new source table also needs a staging model in [dbt/models/staging/marketplace](dbt/models/staging/marketplace) and an entry in its `_marketplace__sources.yml`. Try it with `make run-dbt`. The model appears as a new task in `transform_gold`, or in `transform_marts_daily` if tagged `daily`, within a minute or two; nothing in the DAG needs editing.
+Add a `.sql` file under [dbt/models](dbt/models), in `gold`, `marts` or `serving`, and describe it in the folder's `.yml` file: a description for the model and every column. Give it the `one_row_per` test ([dbt/tests/generic](dbt/tests/generic)) only if a repeated or lost row would change totals people act on. End the model with an `ORDER BY`, and give a fact of more than about a million rows `{{ config(partition_by=['months(<date>)']) }}`. If building it takes much longer than dbt needs to start, make it incremental by naming everything its rows depend on; [dbt/macros/incremental.sql](dbt/macros/incremental.sql) shows how. A new source table also needs a staging model in [dbt/models/staging/marketplace](dbt/models/staging/marketplace) and an entry in its `_marketplace__sources.yml`. Try it with `make run-dbt`. The next `transform_gold` run builds it, or `transform_marts_daily` if it is tagged `daily`; there it gets a task of its own.
 
 A serving table is a contract with the insights app: change its columns only together with [apps/insights/app/queries.py](apps/insights/app/queries.py).
 
@@ -575,15 +602,15 @@ SQL in this repository is written with keywords, types and function names in upp
 
 `make run-batch`, `make run-cdc`, `make run-silver`, `make run-dbt` and `make run-maintenance` run the same code the DAGs run. `make run-dbt` builds every model, the daily marts included. Every ingestion step is safe to repeat: a second run adds nothing.
 
-## Catalog
-
-DataHub is switched off (`datahub` is not in `COMPOSE_PROFILES`, and `DATAHUB_LINEAGE_ENABLED=false` in `.env`, which also takes `catalog_datahub` off its schedule). Everything it would load is defined in this repository: the glossary and the organisation in [datahub/metadata](datahub/metadata), what each recipe reads in [datahub/recipes](datahub/recipes), and the lineage from source to silver in [datahub/enrich_catalog.py](datahub/enrich_catalog.py). Those files still describe the old shop and need rewriting for the marketplace before DataHub is switched back on. The descriptions of the source tables and of every dbt model and column are already current, and DataHub would read them as they are.
-
-To switch it on: add `datahub` to `COMPOSE_PROFILES`, set `DATAHUB_LINEAGE_ENABLED=true`, run `make up`. It takes about 2.5 GB more memory.
-
 ## Operations
 
-**Memory.** Measured during the first load at full size, sampled every 20 seconds, with StarRocks and the dashboard running and DataHub off: the containers held about 7.1 GB between runs and 8.9 GB at most, the VM never had less than 2.3 GB free, and swap was all but full at the worst moment. Nothing was killed. That is close to the edge: the Spark worker runs one executor at a time (`SPARK_WORKER_MEMORY` in `.env`), StarRocks is capped at 3 GB, and DataHub would not fit beside the rest. `make mem` shows use per container.
+**Memory.** Measured during the first load at full size, sampled every 20 seconds, with StarRocks and the dashboard running: the containers held about 7.1 GB between runs and 8.9 GB at most, the VM never had less than 2.3 GB free, and swap was all but full at the worst moment. Linux killed nothing, though the SQL endpoint's Spark application ran out of its own heap (see below). That is close to the edge: the Spark worker runs one executor at a time (`SPARK_WORKER_MEMORY` in `.env`), and StarRocks is capped at 3 GB. `make mem` shows use per container.
+
+**When the SQL endpoint runs out of heap.** The Spark application behind Kyuubi has a 1 GB heap (`spark.driver.memory` in [kyuubi/conf/kyuubi-defaults.conf](kyuubi/conf/kyuubi-defaults.conf)). If it fills up, the application exits and Kyuubi starts a new one; the dbt model under way fails and is retried, so that model is not at fault. This happened in every full-size gold run until 2026-12-28, when all queries began to share one Spark session (`kyuubi.engine.user.isolated.spark.session`). To check:
+
+```bash
+docker exec edp-kyuubi-1 sh -c 'grep -H OutOfMemoryError /opt/kyuubi/work/*/kyuubi-spark-sql-engine.log*'
+```
 
 **When Docker runs out of memory.** No container limit protects the total. When all of Docker's memory is in use and its 1 GB of swap is full, Linux ends the largest process, which here is usually the Spark application behind the SQL endpoint: calls from a SQL client hang and fail for about two minutes, and a dbt task under way is retried. To check whether it happened:
 
@@ -611,28 +638,29 @@ Changes made to the CDC tables between the loss and the restart are not in Kafka
 
 **Stopping.** `make down` stops everything, removes the containers and keeps all data. `docker compose stop` stops the containers and leaves them in place. After either, [Starting everything again](#starting-everything-again) brings the platform back. `make clean` deletes every volume after asking for confirmation.
 
-**Retention.** Bronze and silver keep 7 days of snapshots, so time travel reaches back 7 days there. Gold, marts and serving keep 1 day: they are rebuilt in full every run and can always be rebuilt from silver. Change this in [airflow/dags/maintenance.py](airflow/dags/maintenance.py) by passing `--snapshot-retention-days` or `--retention-overrides`.
+**Retention.** Bronze and silver keep 7 days of snapshots, so time travel reaches back 7 days there. Gold, marts and serving keep 1 day: they are rewritten all the time and can always be rebuilt from silver. Change this in [airflow/dags/maintenance.py](airflow/dags/maintenance.py) by passing `--snapshot-retention-days` or `--retention-overrides`.
 
 **Rebuilding silver.** `make run-silver ARGS=--full-refresh` rebuilds silver from bronze. Add `--tables orders,payments` to `ARGS` to rebuild only some.
 
 **StarRocks.** Its settings are applied at every start by [starrocks/start.sh](starrocks/start.sh): the sizes of its two processes, background statistics switched off (it would otherwise analyse every table again each time dbt rebuilds it, and compete with the dashboard for the CPU), and the root password. The image's own start-up logs in as root, without a password the first time and with one afterwards, so `start.sh` leaves a marker in the `starrocks-meta` volume once the password is set. Deleting that volume starts StarRocks from nothing, and `starrocks-setup` sets it up again. The catalog is defined by [starrocks/setup.sh](starrocks/setup.sh), which also switches off the report StarRocks would otherwise send Polaris after every query.
 
-**Upgrading.** Image versions are in `.env`. Library versions (Iceberg jars, dbt, the DataHub client) are in [docker/Dockerfile](docker/Dockerfile); run `make build` after changing them. Spark is held at 4.1 because Iceberg 1.12 publishes no runtime for a newer Spark.
+**Upgrading.** Image versions are in `.env`. Library versions (Iceberg jars, dbt, Cosmos) are in [docker/Dockerfile](docker/Dockerfile); run `make build` after changing them. Spark is held at 4.1 because Iceberg 1.12 publishes no runtime for a newer Spark.
 
 ## Current state and known gaps
 
-The marketplace replaced the original single shop on 2026-11-28. The design, the decisions and the build record are in [PLAN.md](PLAN.md), section 12. This is where things stand:
+The marketplace replaced the original single shop on 2026-11-28. The design, the decisions and the build record are in [PLAN.md](PLAN.md), section 12. This is where things stood on 2026-12-28:
 
 | | State |
 |---|---|
-| Source, ingestion, gold, marts, serving | Built and loaded at full size. All 480 dbt tests passed at 5% size; at full size one model, `buyer_overview`, failed once in the first scheduled run and has not been looked into |
+| Source, ingestion, gold, marts, serving | Built and loaded at full size, all 121 models. The last `transform_gold` built its 84 models in 14.8 minutes and passed its 36 checks |
+| Incremental tables | 25 tables replace only recent months. They have not been compared row by row with a full rebuild |
+| SQL endpoint's memory | It ran out of heap in earlier gold runs, because every query left a Spark session behind. Queries now share one session; no failure since, over two gold runs and one nightly run |
 | Merchant dashboard | Working on the full-size serving tables, measured as above. The date range was added last: its API is tested, the page has been fixed for a browser that kept an old copy of the script, but it has not been tried in a browser since. Hard-refresh the page once (Cmd+Shift+R) |
-| CDC | Repaired after the slot was lost during the first full-size load, and the heartbeat now keeps the slot moving. The connector and the slot are healthy, but a full run of `ingest_marketplace_cdc` through Airflow has not been confirmed since |
+| CDC | Repaired after the slot was lost during the first full-size load, and the heartbeat now keeps the slot moving. The connector and the slot are healthy, and the DAG's `connector` check has passed since, but the stack was stopped before a run got as far as loading bronze and silver |
 | Traffic simulator | **Not rewritten.** [scripts/traffic.sql](scripts/traffic.sql) belongs to the old shop and fails on these tables, so `traffic` is off and the source does not change after it is generated. Until it is rewritten, CDC and the incremental batch loads have nothing new to carry |
-| DataHub | Off; its metadata describes the old shop |
 | Access control for the marketplace's own people | Designed (Apache Ranger with Kyuubi's Spark plugin, [PLAN.md](PLAN.md) section 11), not built |
 | Kyuubi in front of StarRocks for internal SQL users | Not built |
-| Routine run times at full size, and the dashboard while the pipelines run | Not measured |
+| The dashboard while the pipelines run, and a routine night of `maintain_lakehouse` | Not measured at full size |
 
 ## Security
 
@@ -640,11 +668,11 @@ This setup is for one machine. Before putting it on a shared server, note what i
 
 - Every port is bound to `127.0.0.1`. `HOST_BIND` in `.env` controls this.
 - There is no TLS between services.
-- The Spark SQL endpoint has no authentication, and DataHub's backend API accepts calls without a token.
-- **The merchant dashboard has no login.** Anyone who reaches it can open any shop. What it does have: the browser only talks to the API, the API only asks a fixed set of questions about the shop in the address, with every parameter checked and bound, and it logs in to StarRocks as `app`, which can only read.
-- **StarRocks** reads the catalog as `svc_serving`, which Polaris lets open the `gold`, `marts` and `serving` namespaces and nothing else, and reads files with the short-lived credentials Polaris hands out per table. It holds no storage key.
+- The Spark SQL endpoint has no authentication.
+- **The merchant dashboard has no login.** Anyone who reaches it can open any shop. What it does have: the browser only talks to the API, the API only asks a fixed set of questions about the shop in the address, with every parameter checked and bound, and it logs in to StarRocks as `insights_external`, which can only read, and only `serving`.
+- **StarRocks** reads the catalog as `svc_serving`, which Polaris lets open the `gold`, `marts` and `serving` namespaces and nothing else, and reads files with the short-lived credentials Polaris hands out per table. It holds no storage key. Its user `insights_external`, which the dashboard and `make serve-sql` log in as, can read only `serving`; `insights_internal` can read only `gold` and `marts`.
 - Secrets are in `.env` and are passed to containers as environment variables.
-- Polaris uses the RustFS admin keys to issue short-lived credentials. Spark, dbt, StarRocks and DataHub never hold storage keys; they authenticate to Polaris with their own accounts.
+- Polaris uses the RustFS admin keys to issue short-lived credentials. Spark, dbt and StarRocks never hold storage keys; they authenticate to Polaris with their own accounts.
 - Columns with personal data (users' email, name and phone, addresses) are described as such, but nothing masks or restricts them yet.
 - There are no backups.
 
@@ -652,13 +680,12 @@ This setup is for one machine. Before putting it on a shared server, note what i
 
 ```
 Makefile              every command this README uses; `make help` lists them
-.env.example          versions, ports and sizes; `make init` copies it to .env and adds secrets
 docker-compose.yml    includes compose/*.yml
 compose/              services, one file per area
 docker/               Spark, Kyuubi and Airflow images
 postgres/prod/init/   the marketplace: schema, seed and accounts of the source database
 postgres/prod/checks.sql  118 consistency checks on the generated data
-postgres/meta/init/   databases of Polaris, Airflow and DataHub
+postgres/meta/init/   databases of Polaris and Airflow
 polaris/              catalog, namespaces, roles and service accounts
 ingestion/            sources.yml and the Debezium connector config
 spark/jobs/           batch ingest, CDC ingest, silver build, maintenance
@@ -666,10 +693,9 @@ spark/conf/           Spark settings shared by the cluster and Airflow
 kyuubi/conf/          settings of the SQL endpoint
 starrocks/            how StarRocks starts, and its catalog and users
 apps/insights/        the merchant dashboard, its API, and the load test
-airflow/dags/         the six DAGs
+airflow/dags/         the five DAGs
 dbt/                  staging, gold, marts and serving models, their descriptions and tests
-datahub/              DataHub's recipes, metadata and enrichment (still the old shop's)
-scripts/              .env generator, traffic simulator (still the old shop's), Kafka topic viewer
+scripts/              .env check, traffic simulator, Kafka topic viewer
 PLAN.md               the design, the decisions behind it and what was measured
 PRODUCTION.md         what changes to run it in production
 ```

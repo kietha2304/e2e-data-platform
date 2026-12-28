@@ -7,7 +7,7 @@ x-logging: &logging
     max-file: "3"
 
 services:
-  # Metadata for the platform's own applications: Polaris, Airflow, DataHub.
+  # Metadata for the platform's own applications: Polaris and Airflow.
   postgres-meta:
     image: postgres:${POSTGRES_VERSION}
     hostname: postgres-meta
@@ -17,7 +17,6 @@ services:
       POSTGRES_PASSWORD: ${META_PG_PASSWORD}
       POLARIS_DB_PASSWORD: ${POLARIS_DB_PASSWORD}
       AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD}
-      DATAHUB_DB_PASSWORD: ${DATAHUB_DB_PASSWORD}
     command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=200"]
     ports:
       - "${HOST_BIND}:${META_PG_PORT}:5432"
@@ -39,6 +38,8 @@ services:
   postgres-prod:
     image: postgres:${POSTGRES_VERSION}
     hostname: postgres-prod
+    # Everything that reads or writes it. Not needed to look at the dashboard.
+    profiles: [source, airflow, cdc, traffic]
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${PROD_PG_USER}
@@ -89,10 +90,9 @@ services:
     logging: *logging
 
   # Stands in for the application that writes to the source database. Every
-  # few seconds it places orders, takes payments, moves orders along, cancels
-  # and deletes some, and edits users and listings (scripts/traffic.sql).
-  # scripts/traffic.sql still belongs to the old shop and fails on the
-  # marketplace's tables, so the "traffic" group is off until it is rewritten.
+  # few seconds it moves the orders that are there along (payment, shipping,
+  # delivery, returns, settlement) and adds new carts, orders, ad clicks,
+  # reviews and users (scripts/traffic.sql).
   # Remove "traffic" from COMPOSE_PROFILES in .env to run without it.
   traffic:
     image: postgres:${POSTGRES_VERSION}

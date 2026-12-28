@@ -1,11 +1,12 @@
 #!/bin/bash
 # Configures StarRocks after it starts: the root password (on a new install),
-# the external catalog "lakehouse" and the read-only user for applications.
+# the external catalog "lakehouse" and the read-only users for applications.
 # Safe to run again; the catalog is redefined to match this file.
 set -euo pipefail
 
 : "${STARROCKS_ROOT_PASSWORD:?Set STARROCKS_ROOT_PASSWORD in .env (run: make init)}"
-: "${STARROCKS_APP_PASSWORD:?Set STARROCKS_APP_PASSWORD in .env (run: make init)}"
+: "${STARROCKS_EXTERNAL_PASSWORD:?Set STARROCKS_EXTERNAL_PASSWORD in .env}"
+: "${STARROCKS_INTERNAL_PASSWORD:?Set STARROCKS_INTERNAL_PASSWORD in .env}"
 : "${POLARIS_SERVING_CLIENT_SECRET:?Set POLARIS_SERVING_CLIENT_SECRET in .env (run: make init)}"
 
 sql() {
@@ -50,13 +51,29 @@ PROPERTIES (
 )"
 echo "  ok       catalog lakehouse"
 
-# Applications log in as this user. It can read the catalog and nothing else.
-root "CREATE USER IF NOT EXISTS '$STARROCKS_APP_USER'@'%' IDENTIFIED BY '$STARROCKS_APP_PASSWORD'"
-root "ALTER USER '$STARROCKS_APP_USER'@'%' IDENTIFIED BY '$STARROCKS_APP_PASSWORD'"
-root "GRANT USAGE ON CATALOG lakehouse TO USER '$STARROCKS_APP_USER'@'%'"
-root "SET CATALOG lakehouse; GRANT SELECT ON ALL TABLES IN ALL DATABASES TO USER '$STARROCKS_APP_USER'@'%'"
-echo "  ok       user $STARROCKS_APP_USER (read-only)"
+# The read-only users. Each can read the namespaces named here and nothing else: the
+# catalog's own account can open gold, marts and serving, but a user is refused the
+# rest and does not see their names.
+reader() {
+  local user="$1" password="$2" namespace
+  shift 2
+  root "CREATE USER IF NOT EXISTS '$user'@'%' IDENTIFIED BY '$password'"
+  root "ALTER USER '$user'@'%' IDENTIFIED BY '$password'"
+  root "GRANT USAGE ON CATALOG lakehouse TO USER '$user'@'%'"
+  for namespace in "$@"; do
+    root "SET CATALOG lakehouse; GRANT SELECT ON ALL TABLES IN DATABASE $namespace TO USER '$user'@'%'"
+  done
+  # SQL clients such as DBeaver read a table's columns from here. StarRocks lists
+  # in it only the tables the user may read.
+  root "SET CATALOG lakehouse; GRANT SELECT ON ALL TABLES IN DATABASE information_schema TO USER '$user'@'%'"
+  echo "  ok       user $user (read-only, only: $*)"
+}
+# For what sellers and buyers open, and for SQL clients.
+reader "$STARROCKS_EXTERNAL_USER" "$STARROCKS_EXTERNAL_PASSWORD" serving
+# For what the marketplace's own teams open. Gold holds personal data: names, emails
+# and phone numbers in dim_users.
+reader "$STARROCKS_INTERNAL_USER" "$STARROCKS_INTERNAL_PASSWORD" gold marts
 
-echo "Namespaces StarRocks can see:"
+echo "Namespaces in the catalog, as root sees them:"
 root "SHOW DATABASES FROM lakehouse" | sed 's/^/  /'
 echo "StarRocks setup complete."

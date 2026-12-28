@@ -62,15 +62,8 @@ ROLES="$MGMT/catalogs/$POLARIS_CATALOG/catalog-roles"
 call POST "$ROLES" '{"catalogRole": {"name": "content_admin"}}'
 call PUT "$ROLES/content_admin/grants" '{"grant": {"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"}}'
 
-call POST "$ROLES" '{"catalogRole": {"name": "content_reader"}}'
-for privilege in NAMESPACE_LIST NAMESPACE_READ_PROPERTIES TABLE_LIST TABLE_READ_PROPERTIES TABLE_READ_DATA VIEW_LIST VIEW_READ_PROPERTIES; do
-  call PUT "$ROLES/content_reader/grants" '{"grant": {"type": "catalog", "privilege": "'"$privilege"'"}}'
-done
-
 call POST "$MGMT/principal-roles" '{"principalRole": {"name": "lakehouse_rw"}}'
-call POST "$MGMT/principal-roles" '{"principalRole": {"name": "lakehouse_ro"}}'
 call PUT "$MGMT/principal-roles/lakehouse_rw/catalog-roles/$POLARIS_CATALOG" '{"catalogRole": {"name": "content_admin"}}'
-call PUT "$MGMT/principal-roles/lakehouse_ro/catalog-roles/$POLARIS_CATALOG" '{"catalogRole": {"name": "content_reader"}}'
 
 # Polaris generates credentials when an account is created. The reset call
 # replaces them with the fixed values from .env so other services can use them.
@@ -78,10 +71,6 @@ echo "Service accounts"
 call POST "$MGMT/principals" '{"principal": {"name": "svc_engine"}, "credentialRotationRequired": false}'
 call POST "$MGMT/principals/svc_engine/reset" '{"clientId": "'"$POLARIS_ENGINE_CLIENT_ID"'", "clientSecret": "'"$POLARIS_ENGINE_CLIENT_SECRET"'"}'
 call PUT "$MGMT/principals/svc_engine/principal-roles" '{"principalRole": {"name": "lakehouse_rw"}}'
-
-call POST "$MGMT/principals" '{"principal": {"name": "svc_reader"}, "credentialRotationRequired": false}'
-call POST "$MGMT/principals/svc_reader/reset" '{"clientId": "'"$POLARIS_READER_CLIENT_ID"'", "clientSecret": "'"$POLARIS_READER_CLIENT_SECRET"'"}'
-call PUT "$MGMT/principals/svc_reader/principal-roles" '{"principalRole": {"name": "lakehouse_ro"}}'
 
 # The serving engine's account. It reads the gold, marts and serving namespaces
 # and can open no table anywhere else. Created only when its credentials are in .env.

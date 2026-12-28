@@ -8,16 +8,34 @@ The API reads the serving tables (`lakehouse.serving`, built by dbt) through
 StarRocks over the MySQL protocol. The browser never talks to the engine.
 
 ```
-app/main.py          the API: endpoints, validation, timing header, /healthz
+internal/            the internal page and its API, see below
+app/web.py           what the two APIs share: timing header, JSON, /healthz
+app/main.py          the API: endpoints and validation
 app/queries.py       every SQL statement the app sends: one table each, no joins
 app/status.py        what is kept in memory: data_status and each shop's market
 app/payloads.py      rows to JSON
 app/engine.py        connection pool and timed query
 app/config.py        configuration from the environment
-app/static/          the dashboard: one page, plain HTML, CSS and JavaScript
+app/static/          the pages: home.html at /, index.html and app.js for sellers, buyer.html and
+                     buyer.js for buyers; common.js and app.css are shared with the internal page
 loadtest/            the load test (python -m loadtest)
 dev/                 the stand-in tables for development
 ```
+
+## The internal page
+
+For the marketplace's own teams, at `/internal/` of the same service. It reads
+`lakehouse.marts` with a StarRocks user of its own.
+
+```
+internal/cards.py    one card, one mart, one fixed statement
+internal/main.py     under /internal: GET /api/cards/{key}?market=&months=1|3|6|12, /api/built/{tab}, /api/status
+internal/static/     the page; it also loads app/static/common.js and app.css
+```
+
+To add a card, add its statement to `CARDS`, then a render function and an entry
+in `TABS` in `internal.js`. A statement returns sums; the page works out the
+rates, so that they stay right over several months or markets.
 
 ## There is no login
 
@@ -31,11 +49,16 @@ seller centre the shop would come from the session, not from the address.
 |---|---|---|
 | `INSIGHTS_ENGINE_HOST` | `starrocks` | the engine's host |
 | `INSIGHTS_ENGINE_PORT` | `9030` | its MySQL-protocol port |
-| `INSIGHTS_ENGINE_USER` | `app` | a read-only user (`STARROCKS_APP_USER`) |
-| `INSIGHTS_ENGINE_PASSWORD` | empty | its password (`STARROCKS_APP_PASSWORD`) |
+| `INSIGHTS_ENGINE_USER` | `insights_external` | a read-only user (`STARROCKS_EXTERNAL_USER`) |
+| `INSIGHTS_ENGINE_PASSWORD` | empty | its password (`STARROCKS_EXTERNAL_PASSWORD`) |
 | `INSIGHTS_TABLES` | `lakehouse.serving` | where the tables are: `catalog.namespace`, or a database |
 | `INSIGHTS_POOL_SIZE` | `10` | most connections to the engine, per worker process |
 | `INSIGHTS_QUERY_TIMEOUT_SECONDS` | `15` | the engine gives up on a query after this |
+| `INSIGHTS_PLANNING_TIMEOUT_SECONDS` | `3` | and on planning one after this |
+| `INSIGHTS_INTERNAL_ENGINE_USER`, `…_ENGINE_PASSWORD` | `insights_internal`, empty | the internal page's user (`STARROCKS_INTERNAL_USER`) |
+| `INSIGHTS_INTERNAL_TABLES` | `lakehouse.marts` | where its tables are |
+| `INSIGHTS_INTERNAL_POOL_SIZE` | `3` | its most connections, per worker process |
+| `INSIGHTS_INTERNAL_PLANNING_TIMEOUT_SECONDS` | `10` | its limit on planning a query |
 | `WEB_CONCURRENCY` | `1` | worker processes (read by uvicorn itself) |
 
 The API listens on port 8000. `GET /healthz` answers 200 when the engine
@@ -92,7 +115,7 @@ dashboard's footer shows both for every query the page made.
 
 It runs inside the app's image. `sql` sends the dashboard's statements
 straight to the engine; `http` calls the API. Both simulate users who open
-the dashboard of one shop after another (the page's nine questions, each sent
+the dashboard of one shop after another (the nine questions of all its tabs, each sent
 as soon as the last is answered) and pick shops from `shop_overview`, busier
 shops more often. `sql` sends what the API sends once it is warm: it reads
 `data_status` and the shops' markets before the clock starts. In `http` mode
@@ -100,7 +123,7 @@ the API's first question about a shop costs one extra small statement.
 
 ```
 set -a; . ./.env; set +a
-export INSIGHTS_ENGINE_USER="$STARROCKS_APP_USER" INSIGHTS_ENGINE_PASSWORD="$STARROCKS_APP_PASSWORD"
+export INSIGHTS_ENGINE_USER="$STARROCKS_EXTERNAL_USER" INSIGHTS_ENGINE_PASSWORD="$STARROCKS_EXTERNAL_PASSWORD"
 mkdir -p apps/insights/loadtest/results
 
 # sql: straight to the engine
@@ -154,7 +177,7 @@ about three minutes and replaces what is there.
 
 ```
 docker run --rm --network edp_default -e INSIGHTS_ENGINE_HOST=starrocks \
-  -e STARROCKS_ROOT_PASSWORD -e STARROCKS_APP_USER \
+  -e STARROCKS_ROOT_PASSWORD -e STARROCKS_EXTERNAL_USER \
   edp/insights python -m dev.create_stand_in
 ```
 

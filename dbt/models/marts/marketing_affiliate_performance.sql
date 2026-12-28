@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- Sales through affiliates and what they cost in commission.
 SELECT
     market_code,

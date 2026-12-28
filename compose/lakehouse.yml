@@ -1,4 +1,5 @@
-# Core lakehouse: the Polaris catalog and the Spark cluster.
+# The lakehouse: the Polaris catalog (core) and the Spark cluster (groups "spark"
+# and "airflow", whose pipelines run on it).
 
 x-logging: &logging
   driver: json-file
@@ -79,8 +80,6 @@ services:
       POLARIS_ROOT_CLIENT_SECRET: ${POLARIS_ROOT_CLIENT_SECRET}
       POLARIS_ENGINE_CLIENT_ID: ${POLARIS_ENGINE_CLIENT_ID}
       POLARIS_ENGINE_CLIENT_SECRET: ${POLARIS_ENGINE_CLIENT_SECRET}
-      POLARIS_READER_CLIENT_ID: ${POLARIS_READER_CLIENT_ID}
-      POLARIS_READER_CLIENT_SECRET: ${POLARIS_READER_CLIENT_SECRET}
       # Empty until the serving engine is set up in .env; its account is then skipped.
       POLARIS_SERVING_CLIENT_ID: ${POLARIS_SERVING_CLIENT_ID:-}
       POLARIS_SERVING_CLIENT_SECRET: ${POLARIS_SERVING_CLIENT_SECRET:-}
@@ -102,6 +101,7 @@ services:
         args:
           SPARK_VERSION: ${SPARK_VERSION}
           ICEBERG_VERSION: ${ICEBERG_VERSION}
+      profiles: [spark, airflow]
       restart: unless-stopped
       volumes:
         - ../spark/conf:/opt/spark/conf:ro
@@ -160,7 +160,7 @@ services:
       retries: 12
       start_period: 20s
     # The worker daemon plus the one executor it launches at a time.
-    mem_limit: 2g
+    mem_limit: 2560m
 
   # The SQL endpoint for dbt and SQL clients (DBeaver, DataGrip): Apache Kyuubi.
   # It accepts JDBC connections and runs the queries on a Spark application it
@@ -176,6 +176,7 @@ services:
         SPARK_VERSION: ${SPARK_VERSION}
         ICEBERG_VERSION: ${ICEBERG_VERSION}
         KYUUBI_VERSION: ${KYUUBI_VERSION}
+    profiles: [spark, airflow]
     hostname: kyuubi
     restart: unless-stopped
     depends_on:

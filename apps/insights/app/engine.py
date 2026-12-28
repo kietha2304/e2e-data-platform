@@ -48,9 +48,12 @@ def connection_options(settings: Settings) -> dict:
         "password": settings.engine_password,
         "autocommit": True,
         "connect_timeout": 5,
+        # Planning has a limit of its own (three seconds unless set): it reads
+        # the table's metadata, which is slow when a pipeline keeps the machine busy.
+        "init_command": f"SET query_timeout = {settings.query_timeout_seconds}, "
+                        f"new_planner_optimize_timeout = {settings.planning_timeout_seconds * 1000}",
         # The engine gives up on a query first and says so; the read timeout
         # is for an engine that has stopped answering at all.
-        "init_command": f"SET query_timeout = {settings.query_timeout_seconds}",
         "read_timeout": settings.query_timeout_seconds + 5,
     }
 

@@ -1,5 +1,4 @@
-# Kafka and Debezium. Kafka is shared: it carries the CDC topics and DataHub's
-# metadata events, so it starts with either profile.
+# Kafka and Debezium: change data capture from the source database (profile: cdc).
 
 x-logging: &logging
   driver: json-file
@@ -11,7 +10,7 @@ services:
   kafka:
     image: apache/kafka:${KAFKA_VERSION}
     hostname: kafka
-    profiles: [cdc, datahub]
+    profiles: [cdc]
     restart: unless-stopped
     environment:
       # Single node acting as both broker and controller (KRaft, no ZooKeeper).

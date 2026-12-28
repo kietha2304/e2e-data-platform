@@ -18,7 +18,7 @@ Run it inside the app's image (it needs only the MySQL driver):
     python -m dev.create_stand_in
 
 It logs in as root (STARROCKS_ROOT_PASSWORD) because it creates a database,
-and grants SELECT on it to the app's read-only user (STARROCKS_APP_USER).
+and grants SELECT on it to the app's read-only user (STARROCKS_EXTERNAL_USER).
 Running it again drops and rebuilds every table.
 """
 
@@ -729,7 +729,7 @@ async def main() -> None:
     root_password = os.environ.get("STARROCKS_ROOT_PASSWORD")
     if not root_password:
         raise SystemExit("Set STARROCKS_ROOT_PASSWORD (it is in the platform's .env).")
-    app_user = identifier(os.environ.get("STARROCKS_APP_USER", "app"))
+    app_user = identifier(os.environ.get("STARROCKS_EXTERNAL_USER", "insights_external"))
     connection = await asyncmy.connect(
         host=os.environ.get("INSIGHTS_ENGINE_HOST", "starrocks"),
         port=int(os.environ.get("INSIGHTS_ENGINE_PORT", "9030")),

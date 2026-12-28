@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- How buyers pay per market and month, and how often paying fails.
 SELECT
     market_code,

@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- A finance control per market and month of completion: every completed order
 -- should have one settlement, each settlement should add up, and what reaches
 -- the wallets should equal the settlements.

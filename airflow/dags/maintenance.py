@@ -23,7 +23,7 @@ replaces whole tables while the old versions stay in storage.
 
 **Retention:** bronze and silver keep 7 days of snapshots, so time travel and
 rollback reach back 7 days there. Gold, marts and serving keep 1 day, because they are
-rebuilt every hour and can always be rebuilt from silver. Unreferenced files
+rewritten all the time and can always be rebuilt from silver. Unreferenced files
 are deleted after 3 days. Change these by passing `--snapshot-retention-days`,
 `--retention-overrides` or `--orphan-retention-days` to the task below.
 

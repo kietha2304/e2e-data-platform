@@ -23,6 +23,10 @@ Usage:  spark-submit build_silver.py --source marketplace [--method batch|cdc|al
 from __future__ import annotations
 
 import argparse
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
 
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
@@ -61,6 +65,9 @@ WATERMARK_PROPERTY = "edp.bronze-watermark"
 # bronze write was stamped before the previous run but committed after it.
 # Merging is idempotent, so re-reading is safe.
 LOOKBACK_MINUTES = 15
+# Where this job notes when it last changed silver. airflow/dags/gold_refresh.py
+# reads it to decide whether gold has to be rebuilt.
+REFRESH_STATE = Path(os.environ.get("REFRESH_STATE", "/opt/platform/state/checkpoints/refresh"))
 
 META_COLUMNS = ["_is_deleted", "_source_seq", "_source_changed_at", "_bronze_ingested_at", "_silver_updated_at"]
 # Descriptions of the columns this job adds to the source's own.
@@ -246,24 +253,25 @@ def merge(spark: SparkSession, table: Table, updates: DataFrame) -> None:
     )
 
 
-def build(spark: SparkSession, source: Source, table: Table, full_refresh: bool) -> None:
+def build(spark: SparkSession, source: Source, table: Table, full_refresh: bool) -> bool:
+    """Bring one silver table up to date. Returns whether it changed."""
     bronze_name, silver = table.bronze, table.silver
     if not table_exists(spark, bronze_name):
         log.info("%s: %s does not exist yet, nothing to do", table.name, bronze_name)
-        return
+        return False
 
     # The newest commit in bronze. Everything up to it is read; anything a
     # running ingestion commits after this line waits for the next run.
     latest = spark.sql(f"SELECT snapshot_id FROM {bronze_name}.snapshots ORDER BY committed_at DESC LIMIT 1").first()
     if latest is None:
         log.info("%s: %s is empty, nothing to do", table.name, bronze_name)
-        return
+        return False
     head = latest[0]
 
     incremental = table_exists(spark, silver) and not full_refresh
     if incremental and read_property(spark, silver, SNAPSHOT_PROPERTY) == str(head):
         log.info("%s: no new bronze rows", table.name)
-        return
+        return False
 
     bronze = new_bronze_rows(spark, bronze_name, silver, head, incremental)
     newest = bronze.agg(F.date_format(F.max("_ingested_at"), "yyyy-MM-dd HH:mm:ss.SSSSSS")).first()[0]
@@ -271,7 +279,7 @@ def build(spark: SparkSession, source: Source, table: Table, full_refresh: bool)
         # Bronze changed without gaining rows: its files were compacted.
         spark.sql(f"ALTER TABLE {silver} SET TBLPROPERTIES ('{SNAPSHOT_PROPERTY}' = '{head}')")
         log.info("%s: no new bronze rows", table.name)
-        return
+        return False
 
     if table.method == "cdc":
         changes, data_columns = cdc_changes(spark, source, table, bronze)
@@ -308,7 +316,7 @@ def build(spark: SparkSession, source: Source, table: Table, full_refresh: bool)
         ).first()[0]
         record_progress(spark, silver, head, newest)
         log.info("%s: built from %s key(s) -> %s", table.name, keys, silver)
-        return
+        return True
 
     # A routine run: the changes since last time, small enough to keep in
     # memory while they are counted and merged.
@@ -318,6 +326,7 @@ def build(spark: SparkSession, source: Source, table: Table, full_refresh: bool)
         merge(spark, table, updates)
         record_progress(spark, silver, head, newest)
         log.info("%s: merged %d key(s) -> %s", table.name, keys, silver)
+        return True
     finally:
         updates.unpersist()
 
@@ -334,6 +343,21 @@ def record_progress(spark: SparkSession, silver: str, head: int, newest: str) ->
     )
 
 
+def record_refresh(source: str, method: str, changed: bool, complete: bool) -> None:
+    """Note that silver changed, and that every table of the method was read."""
+    path = REFRESH_STATE / f"silver_{source}_{method}.json"
+    state = json.loads(path.read_text()) if path.exists() else {}
+    now = datetime.now(timezone.utc).isoformat()
+    if changed:
+        state["changed_at"] = now
+    if complete:
+        state["loaded_at"] = now
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_suffix(".json.tmp")
+    draft.write_text(json.dumps(state))
+    draft.replace(path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", required=True)
@@ -346,9 +370,21 @@ def main() -> None:
     tables = source.select(args.method, args.tables.split(",") if args.tables else None)
 
     spark = SparkSession.builder.appName(f"build_silver:{source.name}:{args.method}").getOrCreate()
+    changed: set[str] = set()
+
+    def work(table: Table) -> None:
+        if build(spark, source, table, args.full_refresh):
+            changed.add(table.method)
+
+    complete = False
     try:
-        run_per_table(log, tables, lambda t: build(spark, source, t, args.full_refresh))
+        run_per_table(log, tables, work)
+        complete = not args.tables
     finally:
+        # Also after a failure: the tables that did change will not change
+        # again when the job is retried.
+        for method in {table.method for table in tables}:
+            record_refresh(source.name, method, method in changed, complete)
         spark.stop()
 
 

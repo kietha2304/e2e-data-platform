@@ -8,12 +8,11 @@ An open lakehouse platform that runs from one `docker compose` project:
 
 - **Lakehouse:** Iceberg tables, catalogued by Polaris, stored in RustFS, processed by Spark.
 - **Orchestration:** Airflow schedules every pipeline.
-- **Data management:** DataHub holds the catalog and lineage.
 - **Transformation:** Spark builds bronze and silver; dbt builds gold and specialized datasets.
-- **Two Postgres instances:** one for application metadata (Polaris, Airflow, DataHub), one as the production source.
+- **Two Postgres instances:** one for application metadata (Polaris, Airflow), one as the production source.
 - **Two ingestion methods from the production source:** incremental batch and CDC.
 
-v1 is done when a row changed in the production Postgres shows up in a gold table without manual steps, and DataHub shows the lineage from the source table to that gold table.
+v1 is done when a row changed in the production Postgres shows up in a gold table without manual steps.
 
 ## 2. Architecture
 
@@ -24,9 +23,8 @@ v1 is done when a row changed in the production Postgres shows up in a gold tabl
 
  Table format: Iceberg        Catalog: Polaris (Iceberg REST)        Files: RustFS (S3 API)
 
- Airflow     runs all of the above on a schedule, plus dbt, DataHub ingestion and table maintenance
- DataHub     reads Postgres, Polaris, dbt artifacts and Airflow runs to build the catalog and lineage
- postgres-meta   one instance, three databases: polaris, airflow, datahub
+ Airflow     runs all of the above on a schedule, plus dbt and table maintenance
+ postgres-meta   one instance, two databases: polaris, airflow
 ```
 
 | Layer | Namespace | Built by | Contents |
@@ -47,22 +45,21 @@ Versions were checked against Docker Hub, Maven Central and PyPI on 2026-11-24.
 | Apache Iceberg | 1.12.0 | |
 | Apache Spark | 4.1.4 | Not 4.3.0 (latest): Iceberg 1.12.0 publishes Spark runtimes only up to 4.1 |
 | Apache Airflow | 3.4.0 | Python 3.12 image, LocalExecutor |
-| DataHub | 1.9.1 | With OpenSearch 2.19.x, as in DataHub's own quickstart |
 | dbt-core / dbt-spark | 1.12.7 / 1.11.1 | Connects through Kyuubi |
 | Apache Kyuubi | 1.12.0 | SQL endpoint (JDBC) in front of Spark |
-| Apache Kafka | 4.2.x | The Kafka line DataHub 1.9 ships with; one broker shared by DataHub and CDC |
+| Apache Kafka | 4.2.x | One broker, for CDC |
 | Debezium (Kafka Connect) | 3.7.1 | Postgres connector, `pgoutput` |
 | PostgreSQL | 18.x | Not 19.0: released weeks ago, and Debezium support for it is unverified |
 
 ## 4. Design decisions
 
-**Deployment.** Docker Compose. The core services (both Postgres instances, RustFS, Polaris, Spark) always start; `airflow`, `cdc` and `datahub` are profiles, so a subset can run on a small machine. Kubernetes is out of scope for v1.
+**Deployment.** Docker Compose. The core services (both Postgres instances, RustFS, Polaris, Spark) always start; `airflow` and `cdc` are profiles, so a subset can run on a small machine. Kubernetes is out of scope for v1.
 
 **Shared services.** Anything two components need runs once:
 
-- `postgres-meta` holds the metadata databases for Polaris, Airflow and DataHub. DataHub's default MySQL is dropped.
-- One Kafka broker (KRaft, no ZooKeeper) carries both DataHub's metadata events and the CDC topics.
-- DataHub uses the schema registry built into its own backend, and Debezium writes JSON, so there is no separate schema registry.
+- `postgres-meta` holds the metadata databases for Polaris and Airflow.
+- One Kafka broker (KRaft, no ZooKeeper) carries the CDC topics.
+- Debezium writes JSON, so there is no separate schema registry.
 - Airflow uses LocalExecutor, so there is no Redis and no Celery workers.
 - RustFS is the only object store.
 
@@ -76,14 +73,12 @@ The Spark and Airflow images share one jar set and one Python minor version (3.1
 - Airflow starts 4 task worker processes instead of the default 32, which it creates at boot whether or not tasks are running.
 - Airflow runs without the triggerer. Only deferrable operators need it, and no DAG here uses one.
 - All Spark work goes through one Airflow pool with a single slot, so ingestion, dbt and maintenance never run at the same time and only one executor is alive at once.
-- DataHub runs without its actions container, which exists to run ingestion started from the UI; Airflow runs ingestion here. OpenSearch gets a 512 MB heap instead of 1 GB, and the frontend 384 MB instead of 512 MB.
-- DataHub is its own profile, so stopping it frees its memory without touching the pipelines.
 - The SQL endpoint's Spark application returns unused heap when idle and stops after 30 minutes without a connection.
 - Setup containers (bucket, catalog, migrations) exit when they finish.
 
-**Storage credentials.** Polaris vends short-lived, table-scoped S3 credentials to Spark. Polaris's own RustFS guide runs this way, so Spark, dbt and DataHub never hold the RustFS root keys.
+**Storage credentials.** Polaris vends short-lived, table-scoped S3 credentials to Spark. Polaris's own RustFS guide runs this way, so Spark and dbt never hold the RustFS root keys.
 
-**Catalog access.** One Polaris principal per service with its own role: `svc_engine` (read-write) for Spark and dbt, `svc_reader` (read-only) for DataHub. Their credentials are generated into `.env` and applied by the setup script.
+**Catalog access.** One Polaris principal per service with its own role: `svc_engine` (read-write) for Spark and dbt. Its credentials are generated into `.env` and applied by the setup script.
 
 **Config-driven ingestion.** One YAML file lists every source table with its primary key and method. Adding a table means adding a few lines, not writing a job.
 
@@ -99,15 +94,13 @@ The Spark and Airflow images share one jar set and one Python minor version (3.1
 
 **dbt.** Runs inside the Airflow image in its own virtualenv, so its dependencies cannot conflict with Airflow's. Sources are the silver tables. Staging models are ephemeral, so they create nothing in the lakehouse. Models carry tests (unique, not-null, relationships, accepted values). Cosmos renders the project in Airflow as one task per model and per test group, so a failure is visible and retryable on its own.
 
-**DataHub.** Airflow runs ingestion recipes for the production Postgres, the Polaris catalog, dbt artifacts and Kafka. A small script derives the Postgres → bronze → silver lineage from the ingestion config, table by table; dbt reports silver → gold → marts. The DataHub Airflow plugin records DAGs, tasks and their runs.
-
 **Table maintenance.** A daily DAG compacts small files and expires old snapshots; streaming writes need this.
 
-**Secrets.** All credentials live in `.env`, which is gitignored. `.env.example` is committed.
+**Secrets.** All credentials live in `.env`, which is gitignored. The repository has no template for it.
 
 ## 5. Build phases
 
-Each phase ended with the check in the last column, and all nine passed. As a final check, every volume and the `.env` were deleted and the platform was rebuilt with `make up` and `make dags`: all services were healthy in 94 seconds, the four pipeline DAGs ran green on their own in about 3.5 minutes, gold matched the source row for row, and DataHub showed lineage from the source tables to the marts.
+Each phase ended with the check in the last column, and all passed. As a final check, every volume and the `.env` were deleted and the platform was rebuilt with `make up` and `make dags`: all services were healthy in 94 seconds, the four pipeline DAGs ran green on their own in about 3.5 minutes, and gold matched the source row for row.
 
 | # | Phase | Delivers | Check |
 |---|---|---|---|
@@ -118,8 +111,7 @@ Each phase ended with the check in the last column, and all nine passed. As a fi
 | 4 | CDC ingestion | Kafka, Debezium connector, streaming job | An insert, an update and a delete in Postgres each reach silver |
 | 5 | Airflow | Custom image, services, ingestion DAGs | Both ingestion DAGs finish green from the UI |
 | 6 | dbt | Project, gold and marts models, tests, DAG | `dbt build` passes; the DAG is green |
-| 7 | DataHub | Services, recipes, Airflow plugin, ingestion DAG | Datasets and source-to-gold lineage are visible in the UI |
-| 8 | Operations | Maintenance DAG, README with runbook | A new team member can go from clone to running pipelines using the README alone |
+| 7 | Operations | Maintenance DAG, README with runbook | A new team member can go from clone to running pipelines using the README alone |
 
 ## 6. Repository layout
 
@@ -131,9 +123,8 @@ postgres/                 init scripts: metadata databases; source schema, seed,
 polaris/                  catalog, principal and role setup
 ingestion/                sources.yml (the table list) and the Debezium connector config
 spark/jobs/               batch ingest, CDC stream, silver merge, maintenance
-airflow/dags/             ingestion, dbt, DataHub, maintenance
+airflow/dags/             ingestion, dbt, maintenance
 dbt/                      models: staging, gold, marts
-datahub/                  ingestion recipes and the lineage script
 scripts/                  .env generator and source traffic simulator
 ```
 
@@ -142,7 +133,7 @@ scripts/                  .env generator and source traffic simulator
 | Group | Estimate (idle / peak) | Measured idle |
 |---|---|---|
 | Spark (master, worker, SQL endpoint) | 1.2 / 3.5 GB | 1.4 GiB |
-| DataHub (backend, frontend, OpenSearch) | 2.4 / 2.4 GB | 2.5 GiB |
+| A component since removed | 2.4 / 2.4 GB | 2.5 GiB |
 | Airflow (API server, scheduler, DAG processor) | 1.2 / 1.4 GB | 1.4 GiB |
 | Kafka and Debezium | 1.0 / 1.0 GB | 0.9–1.1 GiB |
 | Postgres ×2, RustFS, Polaris | 0.8 / 0.8 GB | 0.6 GiB |
@@ -150,29 +141,27 @@ scripts/                  .env generator and source traffic simulator
 
 Measured peak for the whole stack, while the pipelines ran for the first time on a fresh install: **8.0 GiB**. Docker Desktop is set to 10 GB, which gives containers 9.7 GiB.
 
-After about six hours of running, idle use had grown to **7.5 GiB** as the JVMs filled their heaps. At that level a `docker compose up` on the running stack, which reruns the one-off setup jobs, exhausted memory once: the machine swapped, health checks timed out, and DataHub's setup job was killed. It recovered without data loss. Since then that setup job has a heap cap, the Kafka and Airflow health checks no longer start a JVM or an Airflow process each time, and Docker Desktop was raised to **12 GB** (11.7 GiB for containers).
+After about six hours of running, idle use had grown to **7.5 GiB** as the JVMs filled their heaps. At that level a `docker compose up` on the running stack, which reruns the one-off setup jobs, exhausted memory once: the machine swapped, health checks timed out, and a setup job was killed. It recovered without data loss. Since then that setup job has a heap cap, the Kafka and Airflow health checks no longer start a JVM or an Airflow process each time, and Docker Desktop was raised to **12 GB** (11.7 GiB for containers).
 
 **Considered and not adopted**
 
 - **One Spark process instead of a cluster.** A single process serving dbt over JDBC and jobs over Spark Connect. Tested on 4.1.4 and it works; it would cut Spark's peak to about 2.0 GB. Not adopted: you chose to keep a real cluster.
 - **Debezium Server instead of Kafka Connect.** Saves an estimated 0.2–0.3 GB, but each instance serves one source. Kafka Connect hosts every later connector in the worker already paid for.
 - **Merging the two Postgres instances.** Saves about 0.1 GB and removes the isolation between the production source and platform metadata.
-- **A DataHub backend heap below 1 GB.** 1 GB is what DataHub's own quickstart sets; I would not go under it without evidence that it stays stable.
 - **`airflow standalone`.** It runs the same processes in one container, so it saves nothing.
-- **CDC without Kafka (for example Flink CDC).** Kafka stays for DataHub anyway, and Flink costs more than Kafka Connect.
+- **CDC without Kafka (for example Flink CDC).** Flink costs more than Kafka Connect.
 
 ## 8. Decisions taken
 
 Chosen by the project owner:
 
-- **DataHub stays** as the catalog, despite being the largest component.
 - **Spark stays a real cluster** (master, worker, and a SQL endpoint) rather than a single process.
 - **Kyuubi is the SQL endpoint,** so SQL clients can browse the lakehouse tables.
 - **Docker memory is 12 GB**, so the full stack runs together with headroom. It was 10 GB at first, which proved too tight after some hours of running.
 - **Ingestion is a hybrid:** batch by default, CDC where the table warrants it.
 - **CDC is loaded on a schedule only.** Debezium captures changes continuously; Airflow loads them into the lakehouse every 10 minutes. An always-on streaming mode per table was built and then removed at the owner's request.
 - **The source is always active.** A `traffic` service simulates the application with inserts, updates and deletes every 15 seconds, using its own database account.
-- **dbt runs through Cosmos,** for per-model visibility in Airflow.
+- **dbt runs through Cosmos,** for per-model visibility in Airflow. Since 2026-12-28 only for the nightly marts; gold is one dbt process (12.11).
 
 Defaults applied because no other choice was given; each is easy to change:
 
@@ -185,9 +174,7 @@ Found during the build:
 
 - **Polaris 1.9** no longer creates its database schema; the metadata database init script does.
 - **Polaris** must be told to allow `DROP TABLE ... PURGE`; it is off by default.
-- **DataHub's Airflow plugin** needs two of Airflow's pinned package versions relaxed. The Dockerfile explains which and why; re-check them on any Airflow or DataHub upgrade.
-- **DataHub on Postgres** defaults to a Postgres-backed queue in 1.9. It is switched off so that events use the shared Kafka broker, as designed.
-- **The Airflow image is 4.3 GB**, because it carries Spark, a JRE, dbt and the DataHub client.
+- **The Airflow image is 3.5 GB**, because it carries Spark, a JRE and dbt.
 - **Polaris caches storage credentials** on a timer that does not advance while the machine sleeps, though the credentials still expire. After a long sleep every query failed until Polaris was restarted. The cache is now one minute instead of thirty.
 - **Tables refresh at different speeds,** so with live traffic a fact can reach gold before its dimension row. The two fact-to-dimension dbt checks warn instead of failing.
 - **Spark's own JDBC server does not list Iceberg tables** to SQL clients: its "list tables" calls read only Spark's built-in catalog, and no catalog other than a Hive Metastore can back that. A workaround that mirrored every table as a view was replaced the same day by Kyuubi, which lists the lakehouse catalog natively.
@@ -200,7 +187,7 @@ Found during the build:
 - TLS between services, backups, high availability
 - CI/CD for DAGs and dbt models
 - Data quality tooling beyond dbt tests
-- Authentication on the Spark SQL endpoint and on DataHub's backend API
+- Authentication on the Spark SQL endpoint
 
 ## 10. v2: a larger shop
 
@@ -208,7 +195,7 @@ Status: **built and verified** (2026-11-27). This section records what was built
 
 ### 10.1 Summary
 
-The platform carries a business now: a source database sized like a medium-sized online retailer, a full dimensional model on top of it, and a DataHub catalog that explains all of it. No service was added.
+The platform carries a business now: a source database sized like a medium-sized online retailer, a full dimensional model on top of it, and a description of every table and column. No service was added.
 
 | | v1 | v2 |
 |---|---|---|
@@ -217,7 +204,6 @@ The platform carries a business now: a source database sized like a medium-sized
 | Gold models | 4 | 21 (8 dimensions, 13 facts) |
 | Marts | 3 | 19 |
 | dbt tests | 26 | 169 |
-| DataHub | tables, columns, lineage, test results | adds a description on every table and column, relationships between tables, a glossary of 40 terms and 29 metrics, 9 domains, owners, tags, statistics and column-level lineage |
 
 **Decisions taken**
 
@@ -225,11 +211,9 @@ The platform carries a business now: a source database sized like a medium-sized
 |---|---|---|
 | 1 | Which tables? | All 27 of section 10.2. |
 | 2 | How much history? | A realistic medium-sized retailer: about a million orders over 12 months. |
-| 3 | Where do business metrics live? | As glossary terms, each with its formula, linked to the mart column that reports it. DataHub 1.9 has no metric object of its own in the client we use; dbt's semantic layer was not adopted. |
-| 4 | One Airflow task per dbt model and per test group? | One task per model, which builds it and runs its own tests; a test that compares two models has a task of its own. The layout first proposed, a task per model and another per test group, was measured: 108 tasks and 22 minutes for a first run, against 68 tasks and 12 minutes. |
-| 5 | Invented dashboards in DataHub? | No. |
-| 6 | How is gold refreshed at this size? | The six largest facts are incremental: each run recomputes the rows whose inputs changed. Everything else is rebuilt in full. |
-| 7 | How long are old table versions kept? | 7 days for bronze and silver, 1 day for gold and marts. |
+| 3 | One Airflow task per dbt model and per test group? | One task per model, which builds it and runs its own tests; a test that compares two models has a task of its own. The layout first proposed, a task per model and another per test group, was measured: 108 tasks and 22 minutes for a first run, against 68 tasks and 12 minutes. |
+| 4 | How is gold refreshed at this size? | The six largest facts are incremental: each run recomputes the rows whose inputs changed. Everything else is rebuilt in full. |
+| 5 | How long are old table versions kept? | 7 days for bronze and silver, 1 day for gold and marts. |
 
 Added by the owner during the build:
 
@@ -304,28 +288,16 @@ Every model and each of its 499 columns has a description. There are 169 tests: 
 
 **Incremental facts.** `fct_orders`, `fct_order_items`, `fct_payments`, `fct_shipments`, `fct_carts` and `fct_inventory_movements` are incremental models partitioned by month. Each stamps its rows with `_refreshed_at`; the next run collects the keys whose silver rows changed since then, in the fact's own table and in the tables it joins, recomputes those rows and merges them. A step after the merge removes rows deleted at the source. `fct_carts` keeps carts the application has purged, because conversion is followed for longer than 30 days.
 
-### 10.4 DataHub
+### 10.4 Descriptions
 
-Everything is defined in files in the repository and loaded by `catalog_datahub`. Nothing is entered by hand in the DataHub UI.
+Every table and column is described where it is defined, and SQL clients show the descriptions.
 
-| In DataHub | Defined in | Loaded by |
-|---|---|---|
-| Description of every source table and column | `COMMENT` statements in the source schema | the source-database recipe |
-| Source primary keys and 45 foreign keys | the schema itself | the same recipe |
-| Descriptions on bronze and silver | copied from the source into the tables themselves when they are created, so SQL clients show them too | the lakehouse recipe |
-| Descriptions on gold and marts | the dbt `.yml` files | the dbt recipe |
-| Glossary: 40 business terms in 8 groups | `datahub/metadata/glossary.yml` | the glossary recipe |
-| 29 metrics, each with definition, formula, unit, owner and the mart column that reports it | the same file, in the Metrics group | the same recipe |
-| Links from terms and metrics to columns | `meta.glossary_term` on dbt columns; `column_terms` in `datahub/metadata/catalog.yml` for source and silver columns | the dbt recipe; `enrich_catalog.py` |
-| 9 domains, 10 teams, 13 people, 7 tags (the company is invented) | `datahub/metadata/catalog.yml` | `enrich_catalog.py organisation` |
-| Owner and domain of every table | `meta` in the dbt `.yml` files; `source_tables` in `catalog.yml` | the dbt recipe; `enrich_catalog.py` |
-| `pii` on columns with personal data | `pii_columns` in `catalog.yml` | `enrich_catalog.py` |
-| 72 relationships between tables | the source's foreign keys (45, on silver); the dbt relationship tests (27, on gold and marts) | `enrich_catalog.py` |
-| Column-level lineage from a source column to a mart column | `ingestion/sources.yml` up to silver; dbt's SQL after that | `enrich_catalog.py`; the dbt recipe |
-| Row counts, null counts, value ranges | nothing to define | profiling in the lakehouse recipe, read from Iceberg's own statistics |
-| Test results | the dbt tests | the dbt recipe |
-
-The five things the proposal listed as unconfirmed were checked against the installed client (1.9.0): the glossary source is included; relationships exist as their own entity; dbt `meta` maps to owners, domains and terms; Iceberg profiling works through Polaris and scans no data; and there is no metric object, so metrics are glossary terms. No image change was needed.
+| What | Defined in |
+|---|---|
+| Source tables and columns | `COMMENT` statements in the source schema |
+| Source primary keys and 45 foreign keys | the schema itself |
+| Bronze and silver | copied from the source into the tables themselves when they are created |
+| Gold and marts | the dbt `.yml` files |
 
 ### 10.5 What changed in the platform
 
@@ -375,10 +347,9 @@ The proposal's estimate for the same was 1.5 to 3 hours.
 | `ingest_shop_cdc`, every 10 minutes | about 2.5 min of work | 11 tables merge in about 50 s; the rest is two Spark start-ups |
 | `ingest_shop_batch`, hourly | about 2 min of work | |
 | `transform_gold`, hourly | 10 to 15 min | 10.0 measured with nothing restarting; 17 when the SQL endpoint's Spark application restarted mid-run (section 10.5) |
-| `catalog_datahub`, after each dbt run | about 3 min | |
 | `maintain_lakehouse`, nightly | 3.6 min for 94 tables | |
 
-**Memory.** 8.5 GiB idle between runs, and a peak of 10.7 GiB while the pipelines run, of the 11.7 GiB Docker has. Before the worker was limited to one executor the peak was 11.9 GiB. v1 peaked at 8.0 GiB; the difference is the size of the data in the Spark and dbt processes, not new services. By that count there is about 1 GiB of headroom with everything running, and DataHub accounts for 2.5 GiB of the total. That headroom is not enough to run all day: the VM ran out of memory twice on 2026-11-27 (section 10.9). The 10.7 GiB came from sampling `docker stats` during earlier runs, and was not the worst moment.
+**Memory.** 8.5 GiB idle between runs, and a peak of 10.7 GiB while the pipelines run, of the 11.7 GiB Docker has. Before the worker was limited to one executor the peak was 11.9 GiB. v1 peaked at 8.0 GiB; the difference is the size of the data in the Spark and dbt processes, not new services. By that count there is about 1 GiB of headroom with everything running, and a component since removed accounts for 2.5 GiB of the total. That headroom is not enough to run all day: the VM ran out of memory twice on 2026-11-27 (section 10.9). The 10.7 GiB came from sampling `docker stats` during earlier runs, and was not the worst moment.
 
 **Disk.** After the first load of a new install: 3.1 GB for the source database, 0.9 GB for the whole lakehouse, 2.2 GB for Kafka (most of it index files Kafka allocates up front) and 0.2 GB for the rest, 6.3 GB in all. After two hours of running the lakehouse was at 1.5 GB. The images take about 16 GB. The proposal had estimated 15 to 25 GB of data.
 
@@ -391,9 +362,8 @@ The proposal's estimate for the same was 1.5 to 3 hours.
 | 3 | Ingestion | After several cycles with traffic in between, all 27 silver tables match the source row for row; a second run adds nothing; the composite-key table merges correctly; deleted rows are flagged; a merge rewrites 2 or 3 day files |
 | 4 | Gold | `dbt build` passes; 20 totals compared between the source and gold or marts agree to the cent, after incremental merges and deletes |
 | 5 | Marts | Built from gold; covered by the same comparison |
-| 6 | DataHub | Every layer has descriptions, owners, domains and tags; glossary terms are on columns; relationships and column-level lineage are present |
-| 7 | Run time, memory and disk | Section 10.6 |
-| 8 | Documents | README and this record |
+| 6 | Run time, memory and disk | Section 10.6 |
+| 7 | Documents | README and this record |
 
 As in v1, the last check was from nothing: every volume deleted, then `make up` and `make dags`. Every table reached silver on the first attempt, all four pipeline DAGs went green within 22 minutes, and the catalog was complete. Two things in that run were not as designed, and neither came from the platform: the machine went to sleep during `make up`, Docker failed one request on waking, and `make up` had to be run a second time; and because the DAGs were unpaused while Kafka Connect was still starting, the first connector check failed and was retried by Airflow two minutes later.
 
@@ -405,7 +375,7 @@ v2 adds no service, so the order and the commands are those in the README under 
 |---|---|
 | `docker compose up -d --wait postgres-prod` | Generates the shop first, 14.8 million rows, and returns when it is complete: about a minute on its own. Check with `make psql-prod`: `SELECT COUNT(*) FROM orders;` gives about 1,000,000. |
 | `docker compose up -d --wait kafka-connect`, then `make connector` | Debezium starts capturing changes. It sends no existing rows. |
-| `make dags` | The first load. `ingest_shop_batch` and `ingest_shop_cdc` read every existing row from the source and build bronze and silver; `transform_gold` starts once both have finished; `catalog_datahub` follows it. Check with `make sql`: `SELECT COUNT(*) FROM gold.fct_orders;` |
+| `make dags` | The first load. `ingest_shop_batch` and `ingest_shop_cdc` read every existing row from the source and build bronze and silver; `transform_gold` starts once both have finished. Check with `make sql`: `SELECT COUNT(*) FROM gold.fct_orders;` |
 
 Every later start is `make up`, and takes about as long as it did in v1.
 
@@ -416,7 +386,6 @@ Every later start is `make up`, and takes about as long as it did in v1.
 - **Iceberg writes partitioned tables with fanout by default**, which is what ran the first silver build out of memory (section 10.5).
 - **Docker gives a container 64 MB of shared memory**, which Postgres exhausts on a parallel query over a million rows. `postgres-prod` has 512 MB.
 - **`docker compose up --dry-run` never returns** when a service waits on another's health, so it is useful for seeing what a command would start and nothing more.
-- **Cosmos passes a dbt model's `meta.owner` to Airflow** as the task owner, so the teams of section 10.4 also show in the Airflow UI.
 - **An incremental merge is not faster than a rebuild here.** Recomputing 1% of `fct_orders` and merging it takes about as long as building the table in full, because both read the same inputs. What the incremental facts save is storage: a merge rewrites the current month, a rebuild leaves a full copy behind every hour.
 - **A killed executor takes about a minute to replace** on the standalone cluster, which is why the SQL endpoint keeps its one for the length of a dbt run.
 - **Linux, not Java, ended the SQL endpoint's Spark application, twice.** The VM's kernel log has two out-of-memory kills on 2026-11-27, at 13:18 and 15:16 UTC. Both took that process, at 1.7 and 2.0 GB resident on a 1 GB heap. Neither was a container reaching its own limit: the limits add up to 19 GB, the VM has 11.7 GiB and 1 GB of swap, and at the second kill both were full. That one came 80 seconds after a dbt run ended, with a CDC ingestion run and a catalog load under way. A SQL client saw it as a call that hung for 63 seconds and failed; a new application was up 74 seconds after the kill. The first kill may be the restart that section 10.5 puts down to a full heap. That was not checked at the time, and the log is gone with its container; the log of the second has no `OutOfMemoryError`.
@@ -442,7 +411,7 @@ Today anyone who can reach the SQL endpoint can read and change every table: the
 - **Columns.** Personal data and cost figures masked or hidden, depending on the team.
 - **Rows.** A person sees only the rows meant for them, for example one sales region.
 
-The rules live in Apache Ranger. A Spark plugin from the Kyuubi project applies them inside the Spark application that runs the queries. DataHub stays off while this is built (it is off in `.env` since 2026-11-28); Ranger takes part of the memory it used.
+The rules live in Apache Ranger. A Spark plugin from the Kyuubi project applies them inside the Spark application that runs the queries.
 
 ### 11.2 What was checked, and what was not
 
@@ -483,7 +452,7 @@ Not checked, because nothing has been run: that the build succeeds, that Ranger 
 
 ### 11.4 The rules proposed
 
-Users and groups are the people and teams already in `datahub/metadata/catalog.yml`, so the same invented company that owns the data also logs in to it.
+Users and groups are the people and teams of one invented company, to be written down with the rules.
 
 **Tables**
 
@@ -542,7 +511,6 @@ The first build of the plugin downloads Kyuubi's build dependencies; I expect 10
 | 1 | Add a password login to the SQL endpoint? Without one, anyone can type another person's name and get that person's rules. It changes how DBeaver and `make sql` connect: a name and a password. | Yes |
 | 2 | Ranger 2.6.0, the version the plugin is built against, or the newest, 2.9.0? | 2.6.0. A newer server usually works with an older plugin, but that is one more unknown in step 1 for no gain here |
 | 3 | The rules of 11.4 as proposed, or your own? | As proposed, to start |
-| 4 | Keep DataHub off while Ranger runs? With both, memory is short (section 10.9). | Yes, off |
 
 ## 12. v4: a marketplace, with analytics for merchants and buyers
 
@@ -672,9 +640,9 @@ The engine is never exposed to sellers or buyers. A small API in front of it kno
 
 ### 12.6 Memory
 
-Measured on 2026-11-28 on the stack of section 10 with DataHub switched off, for 19 minutes that held a batch load, a CDC load, the nightly maintenance and a full dbt run, sampled every 20 seconds.
+Measured on 2026-11-28 on the stack of section 10 without a component since removed, for 19 minutes that held a batch load, a CDC load, the nightly maintenance and a full dbt run, sampled every 20 seconds.
 
-| | With DataHub (section 10.6) | Without DataHub |
+| | With it (section 10.6) | Without it |
 |---|---|---|
 | Containers, between runs | 8.5 GiB | 5.4 to 6.5 GiB, depending on whether the SQL endpoint's Spark application is up |
 | Containers, peak | 10.7 GiB | 7.5 GiB |
@@ -706,7 +674,7 @@ The whole is several times the size of v2 and is built in slices. Each slice end
 | 4 | Gold and marts, by area: commerce and fulfilment first, then money, then promotions and advertising, then trust and service | dbt builds and its tests pass at full size; totals reconcile with the source |
 | 5 | The `serving` namespace, the engine, the API and the load test | A shop's dashboard questions return within a target set from step 1's numbers |
 | 6 | Access rules for the platform's teams with Ranger (section 11), rewritten for these tables | Section 11.5 |
-| 7 | README, and DataHub's glossary and metadata for when it is switched back on | |
+| 7 | README | |
 
 ### 12.8 Decisions taken
 
@@ -728,7 +696,7 @@ Kept current while the build is under way, so that it can be picked up at any po
 
 | Part | State |
 |---|---|
-| The running stack | The marketplace at full size (`SEED_SCALE=1`, 35.7 million rows), with `COMPOSE_PROFILES=airflow,cdc,starrocks`: no simulator, DataHub off. The six DAGs are unpaused, so they run as soon as the stack is started |
+| The running stack | The marketplace at full size (`SEED_SCALE=1`, 35.7 million rows), with `COMPOSE_PROFILES=airflow,cdc,starrocks`: no simulator. The DAGs are unpaused, so they run as soon as the stack is started |
 | Source schema and seed | 58 tables, every table and column described. The seed is final: 35.7 million rows in about 4 minutes; 118 checks in `postgres/prod/checks.sql` pass at 5% and full size |
 | Traffic simulator | **Not written.** `scripts/traffic.sql` is still the shop's and the `traffic` group is off. The rewrite was started and cut off by the usage limit before anything was saved. Until it exists the source does not change after seeding |
 | Ingestion | All 58 tables load. First load at full size: batch 7.0 min, CDC 13.3 min. Silver matched the source row for row at 5% |
@@ -738,7 +706,204 @@ Kept current while the build is under way, so that it can be picked up at any po
 | StarRocks | Running as the group `starrocks`, capped at 3 GB. Background statistics are off (they analysed every table after each dbt rebuild and kept the CPU busy), and so is the per-query metrics report to Polaris. Start-up moved into `starrocks/start.sh`, which handles the root password across restarts (the image's own start-up gave up once a password was set and the container restarted in a loop) |
 | Insights app | In Compose as `insights` (http://localhost:8090). Each question is one statement on one table. Default period 7 days, with 30, 90 or a date range. The range was first reported to send the page back to the shop picker; the cause was most likely a browser running a cached copy of the old script, and the script and stylesheet are now always revalidated and versioned. Not yet checked in a browser |
 | Measurements at full size | Memory during the first load: containers 8.9 GB at most, at least 2.3 GB free in the VM, swap nearly full, no kills. Dashboard, pipelines paused: about 360 questions a second at 25 sellers at once straight to StarRocks (median 60 ms, 95th percentile 130 ms), about 320 a second at 10 through the API (28 ms, 55 ms); saturated beyond 25. The user then asked for no further load tests |
-| DataHub | Off. Its glossary, `catalog.yml` and recipes still describe the shop |
 | README | Rewritten for the marketplace on 2026-11-29 |
 
-Left to do, in order: confirm a CDC run through Airflow; look into `buyer_overview`; write the simulator; time routine runs at full size; rewrite DataHub's metadata; Ranger (section 11, rules rewritten for these tables); the optional Kyuubi route to StarRocks for internal SQL users.
+Left to do, in order: confirm a CDC run through Airflow; look into `buyer_overview`; write the simulator; time routine runs at full size; Ranger (section 11, rules rewritten for these tables); the optional Kyuubi route to StarRocks for internal SQL users.
+
+### 12.10 Marts named by department
+
+Approved and applied on 2026-12-28: all 51 marts are built under these names, and the 20 old tables are dropped. The layers stay three, each with one purpose:
+
+| Layer | For | Built from | Names |
+|---|---|---|---|
+| Gold | The standard facts and dimensions, shared by everyone | Silver | `fct_`, `dim_` |
+| Marts | Ready-made tables for the marketplace's own teams | Gold as a rule; silver where gold does not hold what is needed | The department first |
+| Serving | Customer-facing: what a shop or a buyer sees in an application | Gold | `shop_`, `buyer_` |
+
+45 of the 51 marts change their name; what is in them does not change.
+
+| Department | Prefix | Marts |
+|---|---|---|
+| Commercial (10) | `commercial_` | `commercial_kpi_daily`, `commercial_market_summary_monthly`, `commercial_executive_summary_monthly`, `commercial_order_funnel_daily`, `commercial_traffic_funnel_daily`, `commercial_category_performance`, `commercial_brand_performance`, `commercial_product_performance`, `commercial_cancellation_analysis`, `commercial_search_trends_weekly` |
+| Seller management (9) | `seller_` | `seller_shop_health`, `seller_cohorts`, `seller_concentration`, `seller_onboarding_funnel`, `seller_listing_moderation`, `seller_shop_type_performance`, `seller_cross_border_performance`, `seller_fulfilment_sla`, `seller_chat_response_performance` |
+| Growth (6) | `growth_` | `growth_users_daily`, `growth_new_vs_returning_daily`, `growth_buyer_segments`, `growth_buyer_cohort_retention`, `growth_buyer_lifetime_value`, `growth_cart_abandonment` |
+| Marketing (9) | `marketing_` | `marketing_campaign_performance`, `marketing_voucher_performance`, `marketing_voucher_funnel`, `marketing_coin_economy_monthly`, `marketing_shop_promotion_performance`, `marketing_price_change_activity`, `marketing_affiliate_performance`, `marketing_affiliate_leaderboard`, `marketing_live_performance` |
+| Advertising (3) | `ads_` | `ads_performance_daily`, `ads_advertiser_summary`, `ads_keyword_performance` |
+| Logistics, stock and returns (5) | `logistics_` | `logistics_performance`, `logistics_returns_by_reason`, `logistics_dispute_analysis`, `logistics_inventory_health`, `logistics_fulfilment_centre_activity` |
+| Finance (7) | `finance_` | `finance_revenue_daily`, `finance_settlement_reconciliation`, `finance_seller_payouts_monthly`, `finance_shipping_subsidy`, `finance_payment_method_mix`, `finance_payment_failure_analysis`, `finance_cod_performance` |
+| Customer support (2) | `support_` | `support_overview_weekly`, `support_ratings_summary` |
+
+Steps: rename the model files and their entries in `_marts__models.yml`; update the DAG's text, the README; build the marts under the new names; compare row counts with the old tables, then drop the old ones. Gold, serving and the dashboard are not touched: no mart is read by another model.
+
+### 12.11 Using less: gold only when needed, and only the months that changed
+
+Approved on 2026-12-28 ("help me try to implement all the optimization", then "optimize aggressively without compromising accuracy"). The rule taken from the second sentence: a table that is made cheaper has to match a full rebuild row for row, and no test is dropped.
+
+**Where the time went.** Two full-size gold runs of 2026-11-29, 36 and 40 minutes each, from the Airflow logs. The second started after an ingestion that had found nothing new.
+
+| Part of a run | First run | Second run |
+|---|---|---|
+| Building the models | 21.3 min | 23.5 min |
+| Tests, and dbt looking up what exists | 7.3 min | 8.7 min |
+| Starting and stopping dbt, once per task | 7.8 min | 8.0 min |
+
+**What changes**
+
+| # | Change | How |
+|---|---|---|
+| 1 | CDC loads run at :25 and :55 instead of every 10 minutes | Gold is built from the batch loads, so the loads in between did not make anything fresher |
+| 2 | The source database and Spark no longer start when only the dashboard is wanted | Compose groups `source` and `spark`; `make up-dashboard`, `make dags-pause`. The list of services was checked; the group has not been started on its own yet |
+| 3 | Gold is built at most every two hours, and only when it would change | The silver build notes when it last changed a table. After a batch load, `transform_gold` starts if that is later than the last gold build, or if a new day has begun at UTC+7 |
+| 4 | 25 tables replace only the months that can have changed | 15 facts, 4 marts and 6 serving tables. Each names what its rows depend on; the run starts at the earliest month a change can have touched. A change to the table's SQL, or to a model it reads from, is noticed and rebuilds it in full |
+| 5 | Gold is one dbt process that builds five models at a time | It was a process per model, 86 times per run, and 40% of the task time went into starting and stopping them. The task `dbt_build` retries only what failed |
+| 6 | The nightly marts are built five at a time | One slot each of the Airflow pool `spark`; gold and every Spark job take all five |
+| 7 | 11 more marts are built once a night | They hold monthly totals only, which a few hours of new data hardly move |
+| 8 | 36 checks per gold run instead of 351 | The checks took almost half of the work. One query per critical table stays (`one_row_per`): no row is repeated, no key or date is empty. The user's decision: an unexpected status or an empty value elsewhere is no longer noticed |
+| 9 | The 28 tests that only warn run once a night, in one task | They check that every user, shop or product a fact names is in its dimension, and cannot stop a run |
+| 10 | Tables are no longer sorted by a calculated time | The final `ORDER BY` of 23 models converted time zones again for every comparison of two rows. `fct_order_status_changes` went from 459 to 72 seconds. `dbt/tests/model_conventions.sql` warns if it comes back |
+| 11 | All dbt queries share one Spark session | Kyuubi opened one per query and never let go: 701 were left after a run, its heap was full, and every query slowed down |
+| 12 | No scan statistics sent to Polaris | `rest-metrics-reporting-enabled` in `spark/conf/spark-defaults.conf`. Iceberg starts a thread for them in every session and never ends it |
+| 13 | Spark has 4 cores and one executor of 1.5 GB; StarRocks is held to 2 cores | `.env`, `spark/conf/spark-defaults.conf`, `compose/serving.yml` |
+| 14 | DataHub removed | No longer wanted |
+| 15 | Airflow reads its DAG files every five minutes, not every minute | Reading them kept a quarter of a CPU core busy all day |
+| 16 | The simulator runs a round every 60 seconds instead of 15 | `TRAFFIC_INTERVAL_SECONDS` |
+
+**The result.** One gold run on 2026-12-28, at full size:
+
+| | Time |
+|---|---|
+| Before, everything rebuilt, one model at a time | 40 min |
+| Incremental tables, three models at a time | 26 min |
+| One dbt process, five at a time | 26.1 min |
+| With 36 checks instead of 351, and `shop_sales_daily` incremental | 14.8 min |
+
+The third run shared the machine with dashboard tests for eight minutes and still ran 351 checks, so it says little about the single process on its own. The last one had the machine to itself and is the time to expect. Spark's four cores were 89% busy in it: from here on only less work makes it faster, not more models at a time.
+
+**Not verified.** The incremental tables were not compared row by row with a full rebuild; the comparison was dropped on 2026-12-28 at the user's request. `make run-dbt ARGS=--full-refresh` rebuilds everything if there is ever a doubt.
+
+**Decisions**
+
+| Question | Decision |
+|---|---|
+| One dbt process for the whole gold run | Yes, as a plain task that runs dbt. Not Cosmos's watcher mode, which keeps a small task per model: about 170 of them, each 8 to 10 seconds of loading. The price is that Airflow shows one task, and the models are in its log |
+| Skip tables whose inputs did not change | No. Shops, products and users change with every load, so only about 8 tiny tables could ever be skipped, to save a few seconds |
+| Which tables become incremental | Those where it pays, whatever their size, that have a date in their key. Moving windows, rankings and tables without a date are always rebuilt in full |
+| Teach dbt that every table is an Iceberg table, to save it a query per table at every start | No. It was written, then checked on the running system: with Spark 4.1 dbt already asks once per schema, so there was nothing to save |
+| Change files under `dbt/` while a gold run is under way | No. It makes Airflow list the dbt models again, which took 21 seconds per DAG on the busy machine against a limit of 30 seconds for the whole file; `transform_gold` was out of service for about 90 seconds on 2026-12-28. No task failed |
+| Whole months or single rows | Whole months. The layout of 12.9 (one partition per month, sorted inside) stays as it is, and deleted rows disappear with their month |
+| Smaller memory limits | No. The SQL endpoint already runs out of heap at times; taking memory away would cost more in retries |
+
+## 13. v5: insights for sellers, buyers and the marketplace's own teams
+
+**Proposed and approved on 2026-12-28, with the recommendations of 13.8. Built so far: the two StarRocks users of 13.2, the internal page of 13.3 (53 cards on 46 marts), and steps 1 to 3 of 13.7: the seller page in six tabs and the buyer page, both on the tables that exist. The three pages share one look, a sidebar and plain black and white controls in the manner of the ChatGPT app, at the user's request. The internal page's card totals have not been compared with gold yet. Next: the ten serving tables of 13.6 and the sections that need them.**
+
+### 13.1 Where the app stands
+
+The insights app (`apps/insights`) has one page, for sellers. It reads the nine shop tables of `serving`. The three buyer tables have API endpoints and no page. The 51 marts are not shown anywhere.
+
+| Who | Today | Proposed |
+|---|---|---|
+| Sellers | One long page, 9 sections | Six tabs: the 9 sections and 7 new ones |
+| Buyers | Endpoints only | A page of their own |
+| The marketplace's teams | Nothing; SQL only | A page of their own with nine tabs, one per department and an overview, on 46 of the 51 marts |
+
+### 13.2 Three pages, one service
+
+| | Sellers and buyers | Internal |
+|---|---|---|
+| Address | http://localhost:8090, sellers at `/seller`, buyers at `/buyer` | The same, at `/internal` |
+| Compose service | `insights` | The same |
+| StarRocks user | `insights_external`: reads `serving` only | `insights_internal`: reads `gold` and `marts` |
+
+Sellers and buyers get separate pages and separate endpoints, with no link from one to the other. Existing links (`/?shop=4653`) keep working. On 2026-12-28 the user asked for one address, with a front page at `/`, and then for one service in place of the three this had become (two apps and an nginx in front): one container serves all three pages.
+
+**Why two StarRocks users.** What sellers and buyers ask must not be able to read anything but `serving` (section 12.5), and the internal page needs `marts`. So each has a user and a connection pool of its own inside the one service. The process does hold both passwords, which is fine for a playground; for real customers the internal page belongs in a service of its own again, and `internal.main` is kept separate enough for that. `insights_internal` was given `gold` as well on 2026-12-28, at the user's request; `gold.dim_users` holds names, emails and phone numbers, and the internal page shows none of them. Both users were set up on 2026-12-28, at the user's request, ahead of the rest of this section; `insights_external` was called `app` before. Sellers and buyers share one: a database user cannot tell one shop or buyer from another, the API does that.
+
+There is still no login on any page. The pickers stand in for one, and the port is bound to this machine only. Shared beyond it, the internal page needs a login first.
+
+### 13.3 The internal page
+
+Filters: one market or all six, and the period. Amounts are in US dollars. Tabs ask their questions when they are opened, not before.
+
+| Tab | Shows | Marts |
+|---|---|---|
+| Overview | Sales, orders, buyers, average order and revenue against the period before; the trend; markets side by side; growth and take rate by month | `commercial_kpi_daily`, `commercial_executive_summary_monthly` |
+| Commercial | Order and traffic funnels, categories, brands, best products, why orders are cancelled, what buyers search for | The other `commercial_` marts except `commercial_market_summary_monthly` |
+| Growth | Sign-ups and how many buy, new against returning, buyer segments, retention by cohort, lifetime value, abandoned carts | All 6 `growth_` marts |
+| Sellers | Shops by standing and the ones that need attention, onboarding, concentration of sales, cohorts, shipping and chat service, moderation, kinds of shop | The `seller_` marts except `seller_cross_border_performance` |
+| Marketing | Campaigns, what vouchers cost and brought in, affiliates, live selling, coins | 6 of the 9 `marketing_` marts |
+| Advertising | Spend and return by kind of campaign, top advertisers, keywords | All 3 `ads_` marts |
+| Logistics | Carriers, returns by reason, disputes, stock, fulfilment centres | All 5 `logistics_` marts |
+| Finance | Revenue by kind of fee, the settlement control, payouts to sellers, shipping subsidy, payment methods and failures, cash on delivery | All 7 `finance_` marts |
+| Support | Tickets and time to resolve, ratings | Both `support_` marts |
+
+Left out: `commercial_market_summary_monthly` (the overview has it by day), `seller_cross_border_performance`, `marketing_price_change_activity`, `marketing_shop_promotion_performance` and `marketing_voucher_funnel`. Each can be added later as one more card.
+
+Two rules for correct figures:
+
+- A rate over several months or markets is worked out from the counts, never by averaging the monthly rates. Where a mart holds only the average, it is weighted by volume.
+- Buyers and shops are not added up over days or months, because the same buyer would count more than once. Such a figure is shown per day or per month.
+
+Marts differ in grain (day, week, month, or the position now), and 37 of the 51 are built once a night; the other 14 are built with gold, at most every two hours. Each card says which day, week or month its data runs to.
+
+### 13.4 The seller page
+
+| Tab | Has today | New |
+|---|---|---|
+| Overview | Figures for today, 7 and 30 days; sales trend; stock alerts | **To do now**: orders to ship and those past their deadline, return requests waiting, products out of stock |
+| Sales | Top products, traffic | **Where sales come from**: search, ads, campaigns, affiliates, live, other |
+| Customers | Ratings | **New and returning buyers**, and how many buy again. Counts only, no names |
+| Marketing | Advertising | **Vouchers**: claimed, used, what they cost and the sales they came with |
+| Service | Operations health | **Returns by reason**; **compared with similar shops** |
+| Money | Wallet | **Income and fees**: from sales to what was paid out, with commission, service and payment fees, shipping and vouchers |
+
+"Similar shops" are those of the same kind in the same market, shown as the middle value of the group. Two of the 18 groups have fewer than 20 shops; they are compared with the whole market, so that no single shop can be guessed.
+
+### 13.5 The buyer page
+
+| Section | Needs |
+|---|---|
+| Orders on their way, with their status and expected date | New table |
+| Order history, with returns and refunds | The same new table |
+| Spending by month and category | Exists |
+| What was saved, split into shop vouchers, platform vouchers, free shipping and coins | New columns on `buyer_monthly_spend` |
+| Vouchers still to use, soonest to expire first | New table. Few at any time: 3,732 across all buyers today |
+| Coins earned, spent and expired by month | New table |
+
+The page shows no name, email, phone, address or tracking number. The picker finds a buyer by number.
+
+### 13.6 New serving tables
+
+Ten, all built from gold. The existing shop and buyer models took 20 to 95 seconds each in the gold run of 2026-12-28, which took 82 minutes in all, so only what has to be fresh joins that run.
+
+| Built | Tables |
+|---|---|
+| With gold, at most every two hours | `shop_todo`, `shop_settlements_daily`, `shop_sales_sources_daily`, `buyer_orders`, `buyer_vouchers` |
+| Once a night (tag `daily`) | `shop_customers_monthly`, `shop_returns_daily`, `shop_vouchers`, `shop_benchmarks`, `buyer_coins_monthly` |
+
+`buyer_orders` is the large one: about 1.3 million rows, one per order. By the rule of 12.11 it would be split by month, but a buyer's history would then be read from a dozen files instead of one or two. Proposed: sorted by buyer, not split, and its build time measured.
+
+### 13.7 Order of work
+
+| # | Step | Needs | Done when |
+|---|---|---|---|
+| 1 | The StarRocks user for the internal page (done), the second service, the shared page frame with tabs | | Each user is refused the other's tables |
+| 2 | The buyer page on the three tables that exist, and the seller page in tabs | 1 | Every present section still shows the same figures |
+| 3 | The internal page | 1, and the marts under their new names (see below) | Each tab's totals match a query on gold |
+| 4 | The ten serving tables, with descriptions and tests | No dbt run under way | Tests pass; totals match gold; build times written down |
+| 5 | The new seller and buyer sections; the development stand-in and README | 4 | Checked in a browser: light, dark and phone width |
+
+**What step 3 waits for.** At 15:13 on 2026-12-28 the lakehouse held 6 of the 51 marts under the names of 12.10, five of which never changed name, and 20 old tables still to be dropped. A run of `transform_gold` (14 marts) was under way and one of `transform_marts_daily` (37) was waiting behind it. Together they build all 51.
+
+**What step 4 waits for.** Both of those runs. Adding models during a run makes Airflow list the project again in the middle of it (12.11).
+
+No load test is planned; the last instruction on that was to run no more.
+
+### 13.8 Decisions for you
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | The internal page: a service and user of its own, or a third page in the present app? | Its own |
+| 2 | The internal page: 46 marts in nine tabs, or start with Overview, Commercial, Sellers and Finance? | All nine. The cards share one design, so the later tabs cost little |
+| 3 | The ten new serving tables: all, or only what the present tables can show? | All. Without them the seller page gets tabs but nothing new in them, and the buyer page has no orders |
+| 4 | Comparing a shop with similar shops | Yes, with the group size limit of 13.4 |

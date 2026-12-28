@@ -1,4 +1,10 @@
-{{ config(partition_by=['months(checkout_date)']) }}
+{{ config(materialized='incremental', incremental_strategy='insert_overwrite', on_schema_change='append_new_columns', partition_by=['months(checkout_date)']) }}
+{% set first_month = first_month_to_replace(
+    [{'silver': 'checkouts', 'event': 'created_at'},
+     {'silver': 'payments', 'through': 'checkouts', 'key': 'checkout_id', 'event': 'created_at'},
+     {'silver': 'exchange_rates', 'event': 'rate_date'}],
+    reference=['markets', 'payment_methods']
+) %}
 
 -- One row per checkout: what a buyer paid for in one go.
 WITH payments AS (
@@ -29,7 +35,8 @@ SELECT
     COALESCE(p.payment_attempts, 0) AS payment_attempts,
     COALESCE(p.failed_payment_attempts, 0) AS failed_payment_attempts,
     COALESCE(p.is_paid, FALSE) AS is_paid,
-    p.first_paid_at
+    p.first_paid_at,
+    CURRENT_TIMESTAMP() AS _refreshed_at
 FROM {{ ref('stg_marketplace__checkouts') }} AS c
 INNER JOIN {{ ref('stg_marketplace__markets') }} AS m ON m.market_code = c.market_code
 LEFT JOIN {{ ref('stg_marketplace__payment_methods') }} AS pm ON pm.payment_method_id = c.payment_method_id
@@ -37,4 +44,6 @@ LEFT JOIN payments AS p ON p.checkout_id = c.checkout_id
 LEFT JOIN {{ ref('dim_exchange_rates') }} AS x
     ON x.currency_code = c.currency_code
     AND x.date_day = CAST(FROM_UTC_TIMESTAMP(c.created_at, m.timezone) AS DATE)
-ORDER BY CAST(DATE_TRUNC('month', CAST(FROM_UTC_TIMESTAMP(c.created_at, m.timezone) AS DATE)) AS DATE), c.market_code, c.user_id, CAST(FROM_UTC_TIMESTAMP(c.created_at, m.timezone) AS DATE)
+{{ events_from(first_month, 'c.created_at') }}
+{{ months_from(first_month, 'CAST(FROM_UTC_TIMESTAMP(c.created_at, m.timezone) AS DATE)', prefix='AND') }}
+ORDER BY TRUNC(checkout_date, 'MM'), c.market_code, c.user_id, checkout_date

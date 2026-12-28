@@ -187,7 +187,7 @@ def source_descriptions(spark: SparkSession, source: Source, table: Table) -> tu
     """What the source database says a table and its columns mean.
 
     Taken from the COMMENTs on the source table. The lakehouse copies carry
-    them along, so the definitions show up in SQL clients and in DataHub.
+    them along, so the definitions show up in SQL clients.
     """
     rows = source.read(
         spark,

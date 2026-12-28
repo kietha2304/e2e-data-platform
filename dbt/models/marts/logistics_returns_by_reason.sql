@@ -1,3 +1,5 @@
+{{ config(tags=['daily']) }}
+
 -- Return and refund requests per market, reason and month.
 SELECT
     market_code,

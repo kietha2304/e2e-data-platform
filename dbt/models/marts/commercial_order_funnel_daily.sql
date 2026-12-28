@@ -1,3 +1,8 @@
+{{ config(materialized='incremental', incremental_strategy='insert_overwrite', on_schema_change='append_new_columns', partition_by=['months(order_date)']) }}
+{% set first_month = first_month_to_replace(
+    [{'fact': 'fct_orders', 'event': 'order_date'}]
+) %}
+
 -- Per market and day: how far the orders placed that day have got, and how long each step took.
 SELECT
     market_code,
@@ -13,7 +18,9 @@ SELECT
     ROUND(AVG(CASE WHEN NOT is_cod THEN (UNIX_TIMESTAMP(paid_at) - UNIX_TIMESTAMP(ordered_at)) / 3600 END), 1) AS average_hours_to_pay,
     ROUND(AVG(hours_to_ship), 1) AS average_hours_to_ship,
     ROUND(AVG(hours_to_deliver), 1) AS average_hours_to_deliver,
-    ROUND(AVG((UNIX_TIMESTAMP(completed_at) - UNIX_TIMESTAMP(delivered_at)) / 3600), 1) AS average_hours_to_complete
+    ROUND(AVG((UNIX_TIMESTAMP(completed_at) - UNIX_TIMESTAMP(delivered_at)) / 3600), 1) AS average_hours_to_complete,
+    CURRENT_TIMESTAMP() AS _refreshed_at
 FROM {{ ref('fct_orders') }}
+{{ months_from(first_month, 'order_date') }}
 GROUP BY market_code, order_date
-ORDER BY market_code, order_date
+ORDER BY TRUNC(order_date, 'MM'), market_code, order_date
