@@ -104,7 +104,7 @@ Three things follow directly from these targets:
 ### Storage and catalog
 
 - **Object storage.** Cloud object storage (S3, GCS, Azure, or an on-premises S3 service with erasure coding and replication). One bucket per environment, encrypted with a managed key, public access blocked. Do not turn on object versioning for the lakehouse bucket: Iceberg already keeps snapshots, and versioning would keep every expired file as well. Lifecycle rules should only clean up incomplete multipart uploads; deleting files is `maintain_lakehouse`'s job.
-- **Polaris.** At least two instances behind a load balancer, on a managed Postgres with backups. Configure the catalog's storage with a role that Polaris assumes to issue credentials scoped to one table's location, instead of the admin keys used on the laptop. Keep the three service accounts (`svc_engine` read and write, `svc_reader` and `svc_serving` read only) and add one per new consumer; rotate their secrets (the laptop sets `credentialRotationRequired: false`).
+- **Polaris.** At least two instances behind a load balancer, on a managed Postgres with backups. Configure the catalog's storage with a role that Polaris assumes to issue credentials scoped to one table's location, instead of the admin keys used on the laptop. Keep the service accounts (`svc_engine` read and write, `svc_reader` and `svc_serving` read only, `internal_mcp_writer` for the views in `internal_mcp`) and add one per new consumer; rotate their secrets (the laptop sets `credentialRotationRequired: false`).
 
 ### Batch engine
 
@@ -148,7 +148,7 @@ Three things follow directly from these targets:
 
 - **Network.** Only the API and the seller-centre front end face the internet. Everything else is reachable only inside the platform's network, with network policies between services. TLS on every connection, including to Postgres, Kafka, Polaris, Kyuubi and StarRocks.
 - **Secrets** live in a secrets manager and are injected at run time. Nothing in images or in the repository. Rotate the Polaris service accounts, the database users and the StarRocks users on a schedule.
-- **Least privilege** is already the pattern and should stay so: batch ingestion reads with a read-only user, CDC with a replication user, StarRocks through a catalog account limited to three namespaces and an application user that can only read.
+- **Least privilege** is already the pattern and should stay so: batch ingestion reads with a read-only user, CDC with a replication user, StarRocks through a catalog account limited to four namespaces and an application user that can only read.
 - **Personal data.** Users' email, name and phone, and delivery addresses, are personal data and are described as such in the source schema. They are copied to bronze and silver, and to `dim_users` and `dim_buyers` in gold. The serving tables hold none. Before go-live:
   - mask or restrict those columns for everyone who does not need them (Ranger);
   - write down what happens on a deletion request under each market's data protection law (for example Indonesia's PDP Law, Thailand's PDPA, Singapore's and Malaysia's PDPA, the Philippines' Data Privacy Act, and Vietnam's personal data protection rules): the row has to go from silver and gold, from bronze, whose CDC tables hold every past version of it, and from Kafka's retained topics, and the old snapshots and files that still hold it must expire;

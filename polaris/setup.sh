@@ -51,7 +51,7 @@ call POST "$MGMT/catalogs" '{
 
 # "default" is where JDBC sessions land when no schema is given; it must exist.
 echo "Namespaces"
-for ns in default bronze silver gold marts serving; do
+for ns in default bronze silver gold marts serving internal_mcp; do
   call POST "$CAT/$POLARIS_CATALOG/namespaces" '{"namespace": ["'"$ns"'"]}'
 done
 
@@ -72,8 +72,8 @@ call POST "$MGMT/principals" '{"principal": {"name": "svc_engine"}, "credentialR
 call POST "$MGMT/principals/svc_engine/reset" '{"clientId": "'"$POLARIS_ENGINE_CLIENT_ID"'", "clientSecret": "'"$POLARIS_ENGINE_CLIENT_SECRET"'"}'
 call PUT "$MGMT/principals/svc_engine/principal-roles" '{"principalRole": {"name": "lakehouse_rw"}}'
 
-# The serving engine's account. It reads the gold, marts and serving namespaces
-# and can open no table anywhere else. Created only when its credentials are in .env.
+# The serving engine's account. It reads the gold, marts, serving and internal_mcp
+# namespaces and can open no table anywhere else. Created only when its credentials are in .env.
 if [ -n "${POLARIS_SERVING_CLIENT_ID:-}" ] && [ -n "${POLARIS_SERVING_CLIENT_SECRET:-}" ]; then
   echo "Serving account"
   call POST "$ROLES" '{"catalogRole": {"name": "serving_reader"}}'
@@ -81,7 +81,7 @@ if [ -n "${POLARIS_SERVING_CLIENT_ID:-}" ] && [ -n "${POLARIS_SERVING_CLIENT_SEC
   # clients list them on connecting. It shows the names of the other layers
   # and nothing in them.
   call PUT "$ROLES/serving_reader/grants" '{"grant": {"type": "catalog", "privilege": "NAMESPACE_LIST"}}'
-  for ns in gold marts serving; do
+  for ns in gold marts serving internal_mcp; do
     for privilege in NAMESPACE_LIST NAMESPACE_READ_PROPERTIES TABLE_LIST TABLE_READ_PROPERTIES TABLE_READ_DATA VIEW_LIST VIEW_READ_PROPERTIES; do
       call PUT "$ROLES/serving_reader/grants" '{"grant": {"type": "namespace", "namespace": ["'"$ns"'"], "privilege": "'"$privilege"'"}}'
     done
@@ -91,6 +91,23 @@ if [ -n "${POLARIS_SERVING_CLIENT_ID:-}" ] && [ -n "${POLARIS_SERVING_CLIENT_SEC
   call POST "$MGMT/principals" '{"principal": {"name": "svc_serving"}, "credentialRotationRequired": false}'
   call POST "$MGMT/principals/svc_serving/reset" '{"clientId": "'"$POLARIS_SERVING_CLIENT_ID"'", "clientSecret": "'"$POLARIS_SERVING_CLIENT_SECRET"'"}'
   call PUT "$MGMT/principals/svc_serving/principal-roles" '{"principalRole": {"name": "lakehouse_serving"}}'
+fi
+
+# The account that builds the views in internal_mcp, which the MCP server of the
+# text-to-sql agent reads. It can add, replace and drop views there and nothing else: it
+# can open no table. Created only when its credentials are in .env.
+if [ -n "${POLARIS_MCP_WRITER_CLIENT_ID:-}" ] && [ -n "${POLARIS_MCP_WRITER_CLIENT_SECRET:-}" ]; then
+  echo "Account for the views in internal_mcp"
+  call POST "$ROLES" '{"catalogRole": {"name": "internal_mcp_views"}}'
+  call PUT "$ROLES/internal_mcp_views/grants" '{"grant": {"type": "catalog", "privilege": "NAMESPACE_LIST"}}'
+  for privilege in NAMESPACE_READ_PROPERTIES VIEW_LIST VIEW_CREATE VIEW_READ_PROPERTIES VIEW_WRITE_PROPERTIES VIEW_DROP; do
+    call PUT "$ROLES/internal_mcp_views/grants" '{"grant": {"type": "namespace", "namespace": ["internal_mcp"], "privilege": "'"$privilege"'"}}'
+  done
+  call POST "$MGMT/principal-roles" '{"principalRole": {"name": "lakehouse_internal_mcp"}}'
+  call PUT "$MGMT/principal-roles/lakehouse_internal_mcp/catalog-roles/$POLARIS_CATALOG" '{"catalogRole": {"name": "internal_mcp_views"}}'
+  call POST "$MGMT/principals" '{"principal": {"name": "internal_mcp_writer"}, "credentialRotationRequired": false}'
+  call POST "$MGMT/principals/internal_mcp_writer/reset" '{"clientId": "'"$POLARIS_MCP_WRITER_CLIENT_ID"'", "clientSecret": "'"$POLARIS_MCP_WRITER_CLIENT_SECRET"'"}'
+  call PUT "$MGMT/principals/internal_mcp_writer/principal-roles" '{"principalRole": {"name": "lakehouse_internal_mcp"}}'
 fi
 
 echo "Polaris setup complete."

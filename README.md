@@ -148,7 +148,7 @@ The core always runs. The other groups are optional and are chosen by `COMPOSE_P
 | `airflow` | `airflow-apiserver` | 8080 (UI) | 1.25 GB | `postgres-meta` |
 | | `airflow-scheduler` | | 3.5 GB | `postgres-meta`, and the volumes `airflow-logs`, `dbt-state` and `spark-checkpoints` |
 | | `airflow-dag-processor` | | 768 MB | `postgres-meta` |
-| `starrocks` | `starrocks` | 9030 (SQL, MySQL protocol) | 3 GB | Volumes `starrocks-meta` and `starrocks-storage`: its users and the catalog definition, no lakehouse data |
+| `starrocks` | `starrocks` | 9030 (SQL, MySQL protocol) | 4 GB | Volumes `starrocks-meta` and `starrocks-storage`: its users and the catalog definition, no lakehouse data |
 | | `insights` | 8090 (all insights pages) | 512 MB | Nothing |
 | `traffic` | `traffic` | | 64 MB | Nothing |
 
@@ -181,9 +181,9 @@ Five more containers run at every start, do one setup task and exit:
 |---|---|
 | `rustfs-setup` | The `lakehouse` bucket in RustFS |
 | `polaris-bootstrap` | Polaris's realm and root account |
-| `polaris-setup` | The catalog; its namespaces (`bronze`, `silver`, `gold`, `marts`, `serving`, `default`); the roles; and two service accounts: `svc_engine` (Spark and dbt, read and write) and `svc_serving` (StarRocks, read only, `gold`, `marts` and `serving` only) |
+| `polaris-setup` | The catalog; its namespaces (`bronze`, `silver`, `gold`, `marts`, `serving`, `internal_mcp`, `default`); the roles; and three service accounts: `svc_engine` (Spark and dbt, read and write), `svc_serving` (StarRocks, read only, `gold`, `marts`, `serving` and `internal_mcp` only) and `internal_mcp_writer` (the dbt project of the text-to-sql agent, only the views in `internal_mcp`) |
 | `airflow-init` | Airflow's database, the admin user and the `spark` pool |
-| `starrocks-setup` | StarRocks's root password on a new install, the external catalog `lakehouse` on Polaris, and two read-only users: `insights_external`, which reads `serving` and which the insights app logs in as, and `insights_internal`, which reads `gold` and `marts` and which its internal page logs in as |
+| `starrocks-setup` | StarRocks's root password on a new install, the external catalog `lakehouse` on Polaris, and the users that read it: `insights_external`, which reads `serving` and which the insights app logs in as, and `insights_internal`, which reads `gold`, `marts` and `internal_mcp` and which its internal page logs in as; and `internal_mcp_reader`, which the MCP server of the text-to-sql agent logs in as and which reads only `internal_mcp` |
 
 ## The data
 
@@ -438,7 +438,7 @@ What these numbers do not cover:
 
 - **How much they vary.** A shorter repeat straight to StarRocks on the same day, 12 seconds per level, gave 171, 177 and 226 questions a second at 10, 25 and 50 sellers: between half and three quarters of the figures above. The cause has not been looked into, so read the table as what the laptop can reach, not what it always gives.
 - **The pipelines running at the same time.** StarRocks shares the laptop's CPUs with Spark. An earlier measurement on the old data, with ingestion, maintenance and dbt all running, gave about 52 small queries a second at about a second each, a tenth of the quiet figure. Measured on the marketplace's tables, it has not been.
-- **Sizing.** StarRocks runs here in one container capped at 3 GB, a 768 MB frontend heap and a 1.5 GB backend. On real servers it would have several backends; nothing here says how it scales.
+- **Sizing.** StarRocks runs here in one container capped at 4 GB, a 1.5 GB frontend heap and a 1.5 GB backend. The figures above were measured with a 768 MB heap and a 3 GB cap. That was enough for the dashboard's short queries, but the frontend ran out of memory and restarted when four clients sent it metric queries without a pause. On real servers it would have several backends; nothing here says how it scales.
 
 To measure again: `make loadtest` (straight to StarRocks) or `make loadtest MODE=http` (through the API), with `LEVELS=1,10,25,50,100` and `DURATION=30` to change the defaults. Results are printed and written to `apps/insights/loadtest/results/`.
 
@@ -446,7 +446,7 @@ To measure again: `make loadtest` (straight to StarRocks) or `make loadtest MODE
 
 ### Spark, for anything
 
-`make sql` opens a prompt on the SQL endpoint. Any JDBC client works too: in DBeaver, create an **Apache Spark** (or Apache Hive) connection to host `localhost`, port `10000`, any username, empty password (`jdbc:hive2://localhost:10000`). The tree shows the namespaces `bronze`, `silver`, `gold`, `marts` and `serving`, with every table, its columns and the table's description.
+`make sql` opens a prompt on the SQL endpoint. Any JDBC client works too: in DBeaver, create an **Apache Spark** (or Apache Hive) connection to host `localhost`, port `10000`, any username, empty password (`jdbc:hive2://localhost:10000`). The tree shows the namespaces `bronze`, `silver`, `gold`, `marts`, `serving` and `internal_mcp`, with every table, its columns and the table's description.
 
 ```sql
 SELECT market_code, date_day, orders, gmv_usd, cancellation_rate, cod_share, revenue_usd
@@ -489,7 +489,7 @@ WHERE shop_id = 113 AND order_date >= '2026-11-01'
 ORDER BY order_date;
 ```
 
-`insights_external` can read `serving` and nothing else: StarRocks does not list the other namespaces to it, and refuses it their tables and any write. `insights_internal` (password `STARROCKS_INTERNAL_PASSWORD`) is the same for `gold` and `marts`; `gold.dim_users` holds names, emails and phone numbers. For the layers below, use the SQL endpoint (`make sql`). StarRocks's administrator, `root`, can also read `gold` and `marts`; Polaris refuses StarRocks everything in `bronze` and `silver`.
+`insights_external` can read `serving` and nothing else: StarRocks does not list the other namespaces to it, and refuses it their tables and any write. `insights_internal` (password `STARROCKS_INTERNAL_PASSWORD`) is the same for `gold`, `marts` and `internal_mcp`; `gold.dim_users` holds names, emails and phone numbers. `internal_mcp_reader` (password `STARROCKS_MCP_READER_PASSWORD`) reads only `internal_mcp`: views on `gold` that leave out personal data, for the text-to-sql agent. The agent's own dbt project builds them through Kyuubi. For the layers below, use the SQL endpoint (`make sql`). StarRocks's administrator, `root`, can also read `gold` and `marts`; Polaris refuses StarRocks everything in `bronze` and `silver`.
 
 ### The source database
 
@@ -603,7 +603,7 @@ SQL in this repository is written with keywords, types and function names in upp
 
 ## Operations
 
-**Memory.** Measured during the first load at full size, sampled every 20 seconds, with StarRocks and the dashboard running: the containers held about 7.1 GB between runs and 8.9 GB at most, the VM never had less than 2.3 GB free, and swap was all but full at the worst moment. Linux killed nothing, though the SQL endpoint's Spark application ran out of its own heap (see below). That is close to the edge: the Spark worker runs one executor at a time (`SPARK_WORKER_MEMORY` in `.env`), and StarRocks is capped at 3 GB. `make mem` shows use per container.
+**Memory.** Measured during the first load at full size, sampled every 20 seconds, with StarRocks and the dashboard running: the containers held about 7.1 GB between runs and 8.9 GB at most, the VM never had less than 2.3 GB free, and swap was all but full at the worst moment. Linux killed nothing, though the SQL endpoint's Spark application ran out of its own heap (see below). That is close to the edge: the Spark worker runs one executor at a time (`SPARK_WORKER_MEMORY` in `.env`), and StarRocks was capped at 3 GB. It is now capped at 4 GB, so a full load leaves up to 1 GB less free than this. `make mem` shows use per container.
 
 **When the SQL endpoint runs out of heap.** The Spark application behind Kyuubi has a 1 GB heap (`spark.driver.memory` in [kyuubi/conf/kyuubi-defaults.conf](kyuubi/conf/kyuubi-defaults.conf)). If it fills up, the application exits and Kyuubi starts a new one; the dbt model under way fails and is retried, so that model is not at fault. This happened in every full-size gold run until 2026-12-28, when all queries began to share one Spark session (`kyuubi.engine.user.isolated.spark.session`). To check:
 
@@ -669,7 +669,7 @@ This setup is for one machine. Before putting it on a shared server, note what i
 - There is no TLS between services.
 - The Spark SQL endpoint has no authentication.
 - **The merchant dashboard has no login.** Anyone who reaches it can open any shop. What it does have: the browser only talks to the API, the API only asks a fixed set of questions about the shop in the address, with every parameter checked and bound, and it logs in to StarRocks as `insights_external`, which can only read, and only `serving`.
-- **StarRocks** reads the catalog as `svc_serving`, which Polaris lets open the `gold`, `marts` and `serving` namespaces and nothing else, and reads files with the short-lived credentials Polaris hands out per table. It holds no storage key. Its user `insights_external`, which the dashboard and `make serve-sql` log in as, can read only `serving`; `insights_internal` can read only `gold` and `marts`.
+- **StarRocks** reads the catalog as `svc_serving`, which Polaris lets open the `gold`, `marts`, `serving` and `internal_mcp` namespaces and nothing else, and reads files with the short-lived credentials Polaris hands out per table. It holds no storage key. Its user `insights_external`, which the dashboard and `make serve-sql` log in as, can read only `serving`; `insights_internal` can read only `gold`, `marts` and `internal_mcp`, and `internal_mcp_reader` only `internal_mcp`. Never give StarRocks a catalog whose account may write views: version 4.1.8 lets any of its users drop or alter a view in an external catalog, and only Polaris refuses it.
 - Secrets are in `.env` and are passed to containers as environment variables.
 - Polaris uses the RustFS admin keys to issue short-lived credentials. Spark, dbt and StarRocks never hold storage keys; they authenticate to Polaris with their own accounts.
 - Columns with personal data (users' email, name and phone, addresses) are described as such, but nothing masks or restricts them yet.

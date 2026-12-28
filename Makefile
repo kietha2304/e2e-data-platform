@@ -70,7 +70,8 @@ passwords: ## Print the generated logins for the UIs and databases
 	echo "  Airflow            $$AIRFLOW_ADMIN_USER / $$AIRFLOW_ADMIN_PASSWORD"; \
 	echo "  RustFS console     $$RUSTFS_ACCESS_KEY / $$RUSTFS_SECRET_KEY"; \
 	echo "  StarRocks          $$STARROCKS_EXTERNAL_USER / $$STARROCKS_EXTERNAL_PASSWORD   (reads serving; administrator: root / $$STARROCKS_ROOT_PASSWORD)"; \
-	echo "                     $$STARROCKS_INTERNAL_USER / $$STARROCKS_INTERNAL_PASSWORD   (reads gold and marts)"; \
+	echo "                     $$STARROCKS_INTERNAL_USER / $$STARROCKS_INTERNAL_PASSWORD   (reads gold, marts and internal_mcp)"; \
+	echo "                     $$STARROCKS_MCP_READER_USER / $$STARROCKS_MCP_READER_PASSWORD   (reads internal_mcp; for the MCP server)"; \
 	echo "  Source Postgres    $$PROD_PG_USER / $$PROD_PG_PASSWORD   (localhost:$$PROD_PG_PORT, database $$PROD_PG_DB)"; \
 	echo "  Metadata Postgres  $$META_PG_USER / $$META_PG_PASSWORD   (localhost:$$META_PG_PORT)"; \
 	echo ""

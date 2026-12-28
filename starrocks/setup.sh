@@ -7,6 +7,7 @@ set -euo pipefail
 : "${STARROCKS_ROOT_PASSWORD:?Set STARROCKS_ROOT_PASSWORD in .env (run: make init)}"
 : "${STARROCKS_EXTERNAL_PASSWORD:?Set STARROCKS_EXTERNAL_PASSWORD in .env}"
 : "${STARROCKS_INTERNAL_PASSWORD:?Set STARROCKS_INTERNAL_PASSWORD in .env}"
+: "${STARROCKS_MCP_READER_PASSWORD:?Set STARROCKS_MCP_READER_PASSWORD in .env}"
 : "${POLARIS_SERVING_CLIENT_SECRET:?Set POLARIS_SERVING_CLIENT_SECRET in .env (run: make init)}"
 
 sql() {
@@ -25,15 +26,17 @@ else
 fi
 root() { sql "$STARROCKS_ROOT_PASSWORD" "$1"; }
 
-# The catalog. StarRocks reads Polaris with an account that sees the gold,
-# marts and serving namespaces only, and reads the files with the short-lived storage
+# The catalog. StarRocks reads Polaris with an account that sees the gold, marts,
+# serving and internal_mcp namespaces only, and reads the files with the short-lived storage
 # credentials Polaris hands out for each table. It holds no storage key.
+# Never add a catalog here whose account may write views: StarRocks 4.1.8 does not check
+# who drops or alters a view in an external catalog, so any user could.
 # Reporting scan metrics to the catalog is switched off: it is one call to
 # Polaris for every query, which costs a third of the throughput and which
 # nothing here reads.
 root "DROP CATALOG IF EXISTS lakehouse"
 root "CREATE EXTERNAL CATALOG lakehouse
-COMMENT 'The gold, marts and serving tables of the lakehouse, read through Polaris'
+COMMENT 'The gold, marts, serving and internal_mcp namespaces of the lakehouse, read through Polaris'
 PROPERTIES (
   'type' = 'iceberg',
   'iceberg.catalog.type' = 'rest',
@@ -52,7 +55,7 @@ PROPERTIES (
 echo "  ok       catalog lakehouse"
 
 # The read-only users. Each can read the namespaces named here and nothing else: the
-# catalog's own account can open gold, marts and serving, but a user is refused the
+# catalog's own account can open all four, but a user is refused the
 # rest and does not see their names.
 reader() {
   local user="$1" password="$2" namespace
@@ -72,7 +75,14 @@ reader() {
 reader "$STARROCKS_EXTERNAL_USER" "$STARROCKS_EXTERNAL_PASSWORD" serving
 # For what the marketplace's own teams open. Gold holds personal data: names, emails
 # and phone numbers in dim_users.
-reader "$STARROCKS_INTERNAL_USER" "$STARROCKS_INTERNAL_PASSWORD" gold marts
+reader "$STARROCKS_INTERNAL_USER" "$STARROCKS_INTERNAL_PASSWORD" gold marts internal_mcp
+
+# For the MCP server of the text-to-sql agent. internal_mcp holds views on gold without
+# personal data, which the agent's own dbt project builds through Kyuubi. A view opens gold
+# for this user only as far as the view shows it. Created anew every time, so the user never
+# keeps a privilege from an older version of this file.
+root "DROP USER IF EXISTS '$STARROCKS_MCP_READER_USER'@'%'"
+reader "$STARROCKS_MCP_READER_USER" "$STARROCKS_MCP_READER_PASSWORD" internal_mcp
 
 echo "Namespaces in the catalog, as root sees them:"
 root "SHOW DATABASES FROM lakehouse" | sed 's/^/  /'

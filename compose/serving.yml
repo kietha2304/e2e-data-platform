@@ -23,7 +23,7 @@ services:
     environment:
       # Sizes of the two processes, and the root password. starrocks/start.sh
       # explains each.
-      FE_HEAP_MB: ${STARROCKS_FE_HEAP_MB:-768}
+      FE_HEAP_MB: ${STARROCKS_FE_HEAP_MB:-1536}
       BE_MEM_LIMIT: ${STARROCKS_BE_MEM_LIMIT:-1536M}
       ROOT_PASSWORD: ${STARROCKS_ROOT_PASSWORD:-}
       MALLOC_ARENA_MAX: "2"
@@ -44,7 +44,7 @@ services:
       retries: 30
       start_period: 60s
     logging: *logging
-    mem_limit: ${STARROCKS_MEM_LIMIT:-3g}
+    mem_limit: ${STARROCKS_MEM_LIMIT:-4g}
     # Leaves the other cores to Spark while dashboards are busy.
     cpus: ${STARROCKS_CPUS:-2}
 
@@ -63,6 +63,8 @@ services:
       STARROCKS_EXTERNAL_PASSWORD: ${STARROCKS_EXTERNAL_PASSWORD:-}
       STARROCKS_INTERNAL_USER: ${STARROCKS_INTERNAL_USER:-insights_internal}
       STARROCKS_INTERNAL_PASSWORD: ${STARROCKS_INTERNAL_PASSWORD:-}
+      STARROCKS_MCP_READER_USER: ${STARROCKS_MCP_READER_USER:-internal_mcp_reader}
+      STARROCKS_MCP_READER_PASSWORD: ${STARROCKS_MCP_READER_PASSWORD:-}
       POLARIS_URL: http://polaris:8181
       POLARIS_CATALOG: ${POLARIS_CATALOG}
       POLARIS_SERVING_CLIENT_ID: ${POLARIS_SERVING_CLIENT_ID:-}
