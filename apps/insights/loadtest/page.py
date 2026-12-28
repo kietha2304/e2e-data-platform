@@ -2,9 +2,8 @@
 
 Each has two forms: the statement the API runs for it once it knows the
 shop's market (sql mode sends that straight to the engine, with the as-of
-date the load test read from data_status) and the API call the page makes
-(http mode). The
-parameters are the page's defaults; keep them in step with SECTIONS in
+date the load test read from shop_overview) and the API call the page makes
+(http mode). The parameters are the page's defaults; keep them in step with SECTIONS in
 app/static/app.js.
 """
 

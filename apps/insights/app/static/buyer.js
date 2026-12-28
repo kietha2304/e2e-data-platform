@@ -93,12 +93,10 @@ openPage({
   title: (now) => `Buyer ${now.buyer} · My shopping`,
   controls(now) {
     byId('who').textContent = `Buyer ${now.buyer}`;
-    byId('period-caption').textContent = '';
   },
   answered(answer, load, card) {
     if (card.key !== 'overview') return;
     byId('who').textContent = `Buyer ${answer.user_id} · ${MARKETS[answer.market_code] || answer.market_code} · ${answer.currency_code}`;
-    byId('period-caption').textContent = `Orders up to ${dayMonthYear.format(asDate(answer.as_of_date))}.`;
   },
   failed(error) {
     if (error.status !== 404) return false;

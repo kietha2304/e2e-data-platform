@@ -1,5 +1,8 @@
 version: 2
 
+# The rule for this folder: every model is about one shop or one buyer. Its name starts
+# with shop_ or buyer_, and every row carries whose it is, in shop_id or user_id.
+# tests/model_conventions.sql checks it.
 models:
   - name: shop_overview
     description: "One row per shop: the header of its dashboard in the merchant insights app. Today is as_of_date, the newest order date in the shop's market and not the wall clock, and the last N days count back from it with that day included. Sales are the value of the goods on confirmed orders that are not cancelled, by the day the order was placed: unpaid orders and orders cancelled because the buyer never paid are left out. Amounts are in the currency of the shop's market. Rebuilt every hour."
@@ -69,6 +72,8 @@ models:
         description: "orders_30d divided by visitors_30d, as a fraction (0.02 = 2%). Null when the shop had no visitors."
       - name: as_of_date
         description: "The day the figures are as of: the newest order date in the shop's market."
+      - name: data_start_date
+        description: "The oldest day with an order in the shop's market. A period that starts before it is only partly covered, so nothing is compared with it."
       - name: refreshed_at
         description: "When the table was last rebuilt."
 
@@ -351,15 +356,3 @@ models:
         description: "Units bought in the category."
       - name: spent
         description: "Value of the lines bought in the category: unit price times quantity."
-
-  - name: data_status
-    description: "One row per market: the newest day the serving tables hold and the day their history starts. An application reads it instead of the wall clock to know what today, the last 7 days and so on mean, and to tell a period with no history from a period with no sales."
-    columns:
-      - name: market_code
-        description: "The market. Primary key."
-      - name: as_of_date
-        description: "The newest day with an order in the market, in the market's time zone. The serving tables count today and the last N days back from it."
-      - name: data_start_date
-        description: "The oldest day with an order in the market. A period that starts before it is only partly covered."
-      - name: refreshed_at
-        description: "When dbt last rebuilt the serving tables, in UTC."

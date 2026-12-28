@@ -9,6 +9,8 @@
   - An incremental table that is not partitioned by month loses its older months when
     its last ones are replaced.
   - No model reads from a mart. SQL that two marts need belongs in gold.
+  - A serving model is about one shop or one buyer: its name starts with shop_ or buyer_, and
+    it has the column that says whose row it is, shop_id or user_id, and is sorted by it.
 #}
 {%- set mistakes = [] -%}
 {%- if execute -%}
@@ -25,6 +27,14 @@
         {%- for parent in node.depends_on.nodes if parent in graph.nodes and graph.nodes[parent].schema == 'marts' -%}
             {%- do mistakes.append([node.name, 'reads from the mart ' ~ graph.nodes[parent].name]) -%}
         {%- endfor -%}
+        {%- if node.schema == 'serving' -%}
+            {%- set identity = {'shop': 'shop_id', 'buyer': 'user_id'}.get(node.name.split('_')[0]) -%}
+            {%- if not identity -%}
+                {%- do mistakes.append([node.name, 'is in serving but its name does not start with shop_ or buyer_']) -%}
+            {%- elif identity not in node.columns or identity | upper not in parts[-1] -%}
+                {%- do mistakes.append([node.name, 'is in serving without ' ~ identity ~ ' among its columns and in its ORDER BY']) -%}
+            {%- endif -%}
+        {%- endif -%}
     {%- endfor -%}
 {%- endif -%}
 {%- for model_name, mistake in mistakes %}

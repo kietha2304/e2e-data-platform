@@ -2,8 +2,8 @@
 
 Two small things, per worker process:
 
-- data_status: what "today" is in each market and how far back the data
-  goes. Six rows, re-read once a minute.
+- the dates of each market: what "today" is there and how far back the data
+  goes, from shop_overview. Six rows, re-read once a minute.
 - each shop's market and currency, asked for once. A shop never changes
   market, so the answer is kept for as long as the process lives.
 
@@ -19,7 +19,7 @@ from datetime import date
 from app.engine import Engine, EngineUnavailable
 from app.queries import Queries
 
-_STATUS_SECONDS = 60
+_DATES_SECONDS = 60
 # Beyond this many remembered shops the memory is emptied and learned again.
 # A shop costs one small statement to relearn.
 _MOST_SHOPS = 500_000
@@ -38,8 +38,8 @@ class Directory:
     def __init__(self, engine: Engine, queries: Queries):
         self._engine = engine
         self._queries = queries
-        self._status: dict[str, dict] = {}
-        self._status_expires = 0.0
+        self._dates: dict[str, dict] = {}
+        self._dates_expire = 0.0
         self._markets: dict[int, tuple[str, str]] = {}
         self._reading: dict[object, asyncio.Future] = {}
 
@@ -55,11 +55,11 @@ class Directory:
         # others are waiting for.
         return await asyncio.shield(reading)
 
-    async def _read_status(self) -> dict[str, dict]:
-        rows = await self._engine.fetch(self._queries.data_status())
-        self._status = {row["market_code"]: row for row in rows}
-        self._status_expires = time.monotonic() + _STATUS_SECONDS
-        return self._status
+    async def _read_dates(self) -> dict[str, dict]:
+        rows = await self._engine.fetch(self._queries.market_dates())
+        self._dates = {row["market_code"]: row for row in rows}
+        self._dates_expire = time.monotonic() + _DATES_SECONDS
+        return self._dates
 
     async def _read_market(self, shop_id: int) -> tuple[str, str] | None:
         rows = await self._engine.fetch(self._queries.shop_market(shop_id))
@@ -74,13 +74,13 @@ class Directory:
         self._markets[shop_id] = (market_code, currency_code)
 
     async def market(self, market_code: str) -> dict:
-        """The market's row of data_status, at most a minute old."""
-        status = self._status
-        if time.monotonic() >= self._status_expires:
-            status = await self._once("data_status", self._read_status)
-        if market_code not in status:
-            raise EngineUnavailable(f"data_status has no row for market {market_code}")
-        return status[market_code]
+        """The market's as_of_date and data_start_date, at most a minute old."""
+        dates = self._dates
+        if time.monotonic() >= self._dates_expire:
+            dates = await self._once("market_dates", self._read_dates)
+        if market_code not in dates:
+            raise EngineUnavailable(f"shop_overview has no shop in market {market_code}")
+        return dates[market_code]
 
     async def shop(self, shop_id: int) -> Shop | None:
         """None when there is no such shop."""
@@ -90,5 +90,5 @@ class Directory:
             if known is None:
                 return None
         market_code, currency_code = known
-        status = await self.market(market_code)
-        return Shop(currency_code, status["as_of_date"], status["data_start_date"])
+        dates = await self.market(market_code)
+        return Shop(currency_code, dates["as_of_date"], dates["data_start_date"])

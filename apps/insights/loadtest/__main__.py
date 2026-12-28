@@ -91,19 +91,17 @@ def parse_arguments() -> argparse.Namespace:
 async def read_shops(settings: Settings) -> list[tuple[int, date, int]]:
     """Every shop with its market's as-of date and its orders in the last 30 days.
 
-    This is what the API holds in memory after warm-up (data_status and each
-    shop's market), so sql mode can send what the API sends then: one
+    This is what the API holds in memory after warm-up (each market's dates and
+    each shop's market), so sql mode can send what the API sends then: one
     statement per question, with literal dates.
     """
     location = ".".join(f"`{name}`" for name in settings.tables.split("."))
     connection = await asyncmy.connect(**connection_options(settings))
     try:
         async with connection.cursor() as cursor:
-            await cursor.execute(f"SELECT market_code, as_of_date FROM {location}.data_status")
-            as_of = dict(await cursor.fetchall())
             await cursor.execute(
-                f"SELECT shop_id, market_code, orders_30d FROM {location}.shop_overview ORDER BY shop_id")
-            return [(shop_id, as_of[market], orders or 0) for shop_id, market, orders in await cursor.fetchall()]
+                f"SELECT shop_id, as_of_date, orders_30d FROM {location}.shop_overview ORDER BY shop_id")
+            return [(shop_id, as_of, orders or 0) for shop_id, as_of, orders in await cursor.fetchall()]
     finally:
         connection.close()
 

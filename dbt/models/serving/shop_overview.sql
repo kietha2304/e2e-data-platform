@@ -2,7 +2,7 @@
 -- date in the shop's market, so the figures stay meaningful when the pipeline
 -- is a few hours behind.
 WITH today AS (
-    SELECT market_code, MAX(order_date) AS as_of_date
+    SELECT market_code, MAX(order_date) AS as_of_date, MIN(order_date) AS data_start_date
     FROM {{ ref('fct_orders') }}
     GROUP BY market_code
 ),
@@ -83,6 +83,7 @@ SELECT
     CAST(COALESCE(v.visitors_30d, 0) AS BIGINT) AS visitors_30d,
     CAST(COALESCE(x.orders_30d, 0) / NULLIF(v.visitors_30d, 0) AS DECIMAL(8, 4)) AS conversion_rate_30d,
     t.as_of_date,
+    t.data_start_date,
     CURRENT_TIMESTAMP() AS refreshed_at
 FROM {{ ref('dim_shops') }} AS s
 INNER JOIN today AS t ON t.market_code = s.market_code

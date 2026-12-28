@@ -136,8 +136,7 @@ async def shop_overview(shop_id: ShopId):
     # The row says which market the shop is in; the questions that follow
     # need not ask.
     directory.learn(shop_id, row["market_code"], row["currency_code"])
-    status = await directory.market(row["market_code"])
-    return Answer(payloads.overview(row, status["data_start_date"]))
+    return Answer(payloads.overview(row))
 
 
 @api.get("/shops/{shop_id}/sales")
@@ -198,8 +197,7 @@ async def search_buyers(
 
 @api.get("/buyers/{user_id}/overview")
 async def buyer_overview(buyer: KnownBuyer):
-    status = await directory.market(buyer["market_code"])
-    return Answer(buyer | {"as_of_date": status["as_of_date"]})
+    return Answer(buyer)
 
 
 @api.get("/buyers/{user_id}/monthly-spend")

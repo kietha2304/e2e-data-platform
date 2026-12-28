@@ -23,7 +23,7 @@ Three things follow directly from these targets:
 
 - **The dashboard must not share CPUs with Spark.** On the laptop, StarRocks answered about 360 dashboard questions a second when Spark was idle, and about a tenth of that while ingestion and dbt ran. In production the serving engine and the batch engine run on separate machines.
 - **The seller comes from the login, not from the address.** Today the API takes the shop from the URL (`/api/shops/{shop_id}/...`) and anyone can open any shop. In production the shop must come from the seller's authenticated session.
-- **A failure in the hourly pipeline must not take the dashboard down.** Serving tables are replaced whole by each dbt run. If a run fails, the previous tables stay in place, and the dashboard shows older data, with `data_status` saying how old.
+- **A failure in the hourly pipeline must not take the dashboard down.** Serving tables are replaced whole by each dbt run. If a run fails, the previous tables stay in place, and the dashboard shows older data, with `refreshed_at` in `shop_overview` saying how old.
 
 ## What carries over, and what does not
 
@@ -33,7 +33,7 @@ Three things follow directly from these targets:
 - **Short-lived storage credentials** handed out by Polaris per table. No engine holds a storage key.
 - **The layers** (bronze, silver, gold, marts, serving), the per-table choice of batch or CDC in [ingestion/sources.yml](ingestion/sources.yml), and the silver build that reads only what bronze gained since its last run.
 - **The dbt project**: its models, descriptions, tests and layout (month partitions, rows sorted by market and shop).
-- **The serving contract**: tables shaped for one question each, sorted by shop or user, with `data_status` saying what "today" is per market.
+- **The serving contract**: tables shaped for one question each, sorted by shop or user. Every table is about one shop or one buyer and carries its `shop_id` or `user_id`; `shop_overview` says what "today" is per market.
 - **The API's discipline**: a fixed set of questions, every parameter checked and bound, one statement on one table per question.
 - **The CDC heartbeat** that keeps the replication slot moving, and the rule that a replication slot is watched.
 
@@ -136,7 +136,7 @@ Three things follow directly from these targets:
 
 - **Identity.** The seller logs in to the marketplace, not to this app. The API receives the marketplace's session or a token it can verify, and takes the shop from it, and from `shop_staff` the person's role in that shop. The shop id disappears from the URL, or is accepted only when it matches the token. This is the one change without which the dashboard must not go live.
 - **Roles.** `shop_staff.role` says what a person may see: an owner or manager sees the wallet, customer service perhaps only operations and ratings. Decide the matrix with the seller-centre team and enforce it in the API.
-- **Caching.** The serving tables change once an hour. A short cache per shop, question and period (60 seconds, keyed also by `data_status.refreshed_at`) absorbs a seller pressing reload and a busy shop opened by several staff at once.
+- **Caching.** The serving tables change once an hour. A short cache per shop, question and period (60 seconds, keyed also by `shop_overview.refreshed_at`) absorbs a seller pressing reload and a busy shop opened by several staff at once.
 - **Scale and protect.** Several API instances behind a load balancer, a rate limit per seller, the static files from a CDN, request and error metrics per question. The API already reports how long each question spent in the engine (`Server-Timing`); keep it in the logs.
 - **Buyer endpoints.** The three buyer endpoints exist and are untested in a browser; they need the same identity rule (the buyer from the login) before anyone outside the team can reach them.
 
@@ -158,7 +158,7 @@ Three things follow directly from these targets:
 ## Data quality and observability
 
 - **Tests**: a model's own tests run with every build of it, and fail the task. The 27 relationship tests between CDC facts and batch dimensions warn by design and run once a night.
-- **Freshness**: alert when `serving.data_status.refreshed_at` is more than two hours old, when the newest `ordered_at` in silver is more than 30 minutes behind the source, and when the CDC lag in Kafka grows run after run.
+- **Freshness**: alert when `serving.shop_overview.refreshed_at` is more than two hours old, when the newest `ordered_at` in silver is more than 30 minutes behind the source, and when the CDC lag in Kafka grows run after run.
 - **Reconciliation**: `marts.finance_settlement_reconciliation` already checks settlements against completed orders and wallet income. Add a daily count of orders, payments and settlements in the source against silver and gold for the previous day, by market, as the README's 5% check did by hand.
 - **Generated-data checks**: [postgres/prod/checks.sql](postgres/prod/checks.sql) checks the generated marketplace. Most of its rules (order totals, the escrow formula, ledgers that add up) hold for the real one too; run them against the replica as a nightly control, and investigate any that fail rather than expecting none.
 - **Metrics and logs** for each component in one place: Postgres slot state and lag, Kafka and Connect lag, Spark job and executor memory, Airflow run durations, Polaris request errors, StarRocks query latency and queue length, the API's latency per question and error rate. Logs centralised and searchable by run and request.

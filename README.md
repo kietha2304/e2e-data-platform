@@ -60,7 +60,7 @@ There is one copy of every table, in Iceberg on RustFS, and one catalog, Polaris
  │  58 tables              58 tables              57 tables    │       51 tables    │
  │                                                             │ dbt                │
  │                                                             └────►  SERVING      │
- │                                                                     13 tables    │
+ │                                                                     12 tables    │
  │                                                                                  │
  │  Polaris   catalog: finds each table, controls access, issues storage keys       │
  │  RustFS    object storage (S3 API): the tables' data and metadata files          │
@@ -95,7 +95,7 @@ From bronze onwards both routes are the same.
 | Silver | `silver` | Spark | One row per primary key, typed, with the source's descriptions. Rows deleted at the source are kept with `_is_deleted = true`. 58 tables, named `marketplace_<table>`. |
 | Gold | `gold` | dbt | The shared dimensional model: 20 dimensions and 37 facts. |
 | Marts | `marts` | dbt | 51 datasets for the marketplace's own teams: 14 rebuilt with gold through the day, 37 every night. |
-| Serving | `serving` | dbt | 13 tables shaped for the merchant dashboard, one shop or buyer at a time, sorted by shop or user. |
+| Serving | `serving` | dbt | 12 tables shaped for the merchant dashboard, one shop or buyer at a time, sorted by shop or user. |
 
 ### How a refresh runs
 
@@ -273,13 +273,12 @@ Every model, and every column of every model, is described in the `_*__models.ym
 
 A mart is moved to the night by `{{ config(tags=['daily']) }}` at the top of its file.
 
-**Serving**, read by the merchant dashboard. Each table has the shop or the buyer as its first key, and the rows of one shop lie together in the files.
+**Serving**, read by the merchant dashboard. Every table is about one shop or one buyer: its name starts with `shop_` or `buyer_`, and every row says whose it is in `shop_id` or `user_id`. The nightly check `model_conventions` warns about a model that breaks this. The rows of one shop lie together in the files.
 
 | For | Tables |
 |---|---|
 | A shop | `shop_overview` (one row per shop: the dashboard's header and tiles), `shop_sales_daily`, `shop_product_daily`, `shop_traffic_daily`, `shop_ads_daily`, `shop_operations_daily`, `shop_stock_alerts`, `shop_wallet_daily`, `shop_ratings` |
 | A buyer | `buyer_overview`, `buyer_monthly_spend`, `buyer_category_spend` |
-| Status | `data_status`: one row per market with the newest day the tables hold, which is what "today" means on the dashboard, and the day their history starts |
 
 ### How the tables are laid out
 
@@ -403,7 +402,7 @@ http://localhost:8090/buyer is what one buyer sees of their own shopping: orders
 
 The page asks the API, never the engine. The API ([apps/insights/app](apps/insights/app)) knows a fixed set of questions about one shop or buyer, takes the shop from the address, checks every parameter, and sends StarRocks one statement on one table of `lakehouse.serving` with the shop's id and literal dates. No statement joins another table:
 
-- What "today" is for each market comes from `serving.data_status`, which the API reads once a minute and keeps in memory.
+- What "today" is for each market, and the day its history starts, come from `serving.shop_overview`, which the API reads once a minute and keeps in memory.
 - A shop's market is asked once and remembered; a shop never changes market.
 - The header and the tiles are the single row of `shop_overview`, which dbt has already computed, previous periods included.
 

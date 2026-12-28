@@ -12,7 +12,7 @@ internal/            the internal page and its API, see below
 app/web.py           what the two APIs share: timing header, JSON, /healthz
 app/main.py          the API: endpoints and validation
 app/queries.py       every SQL statement the app sends: one table each, no joins
-app/status.py        what is kept in memory: data_status and each shop's market
+app/status.py        what is kept in memory: each market's dates and each shop's market
 app/payloads.py      rows to JSON
 app/engine.py        connection pool and timed query
 app/config.py        configuration from the environment
@@ -74,8 +74,8 @@ Every endpoint is a `GET`, is about one shop or one buyer named in the path,
 and runs one fixed statement on one table. Nothing accepts SQL, table names
 or filters.
 
-No statement joins. Each worker process reads `data_status` (what "today" is
-in each market, and where the data starts) once a minute, and asks for a
+No statement joins. Each worker process reads what "today" is in each market,
+and where the data starts, from `shop_overview` once a minute, and asks for a
 shop's market once, the first time the shop is asked about. After that a
 question about a period is one statement with the shop id and literal dates.
 Interactive documentation is at `/docs`.
@@ -118,7 +118,7 @@ straight to the engine; `http` calls the API. Both simulate users who open
 the dashboard of one shop after another (the nine questions of all its tabs, each sent
 as soon as the last is answered) and pick shops from `shop_overview`, busier
 shops more often. `sql` sends what the API sends once it is warm: it reads
-`data_status` and the shops' markets before the clock starts. In `http` mode
+each shop's as-of date before the clock starts. In `http` mode
 the API's first question about a shop costs one extra small statement.
 
 ```

@@ -59,9 +59,11 @@ class Period:
         return Period(self.start - timedelta(days=self.days), self.start - timedelta(days=1))
 
 
-_DATA_STATUS = """
-SELECT market_code, as_of_date, data_start_date, refreshed_at
-FROM {t}.data_status"""
+# Every shop of a market carries the same two dates.
+_MARKET_DATES = """
+SELECT market_code, MAX(as_of_date) AS as_of_date, MIN(data_start_date) AS data_start_date
+FROM {t}.shop_overview
+GROUP BY market_code"""
 
 _SHOP_SEARCH = """
 SELECT shop_id, shop_name, market_code, shop_type, status
@@ -82,7 +84,7 @@ SELECT shop_id, shop_name, market_code, currency_code, shop_type, status, joined
 rating_count, follower_count, active_products, wallet_balance, escrow_pending_amount, ad_credit_balance,
 penalty_points_quarter, sales_today, orders_today, sales_yesterday, orders_yesterday, sales_7d, orders_7d,
 sales_prev_7d, orders_prev_7d, sales_30d, orders_30d, sales_prev_30d, orders_prev_30d, visitors_30d,
-as_of_date, refreshed_at
+as_of_date, data_start_date, refreshed_at
 FROM {t}.shop_overview
 WHERE shop_id = %(shop_id)s"""
 
@@ -201,7 +203,7 @@ class Queries:
         def at(template: str) -> str:
             return template.format(t=location).strip()
 
-        self._data_status = at(_DATA_STATUS)
+        self._market_dates = at(_MARKET_DATES)
         self._shop_search = at(_SHOP_SEARCH)
         self._shop_market = at(_SHOP_MARKET)
         self._shop = at(_SHOP)
@@ -222,9 +224,9 @@ class Queries:
     def _in(shop_id: int, period: Period) -> dict:
         return {"shop_id": shop_id, "start": period.start, "end": period.end}
 
-    def data_status(self) -> Statement:
+    def market_dates(self) -> Statement:
         """What "today" is in each market. Six rows; the API re-reads them once a minute."""
-        return Statement(self._data_status, None)
+        return Statement(self._market_dates, None)
 
     def shop_search(self, text: str, limit: int) -> Statement:
         return Statement(self._shop_search, {"text": text.strip().lower(), "limit": limit})

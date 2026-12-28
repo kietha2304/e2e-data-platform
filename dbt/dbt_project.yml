@@ -51,7 +51,8 @@ models:
         write.distribution-mode: none
         write.spark.fanout.enabled: "true"
         write.parquet.row-group-size-bytes: "8388608"
-    # Tables an application reads for one shop or one buyer at a time. Each
+    # Tables an application reads for one shop or one buyer at a time. Every name
+    # starts with shop_ or buyer_ and every row has its shop_id or user_id. Each
     # model ends with ORDER BY its tenant key, and the table is written without
     # being redistributed, so the rows of one shop sit together and a query for
     # that shop reads a small part of a file. The one with millions of rows is also

@@ -38,10 +38,6 @@ import asyncmy
 # TIMESTAMP is DATETIME in StarRocks; STRING, DECIMAL, INT, BIGINT and DATE
 # are the same in both.
 TABLES = {
-    "data_status": (
-        "market_code STRING NOT NULL, as_of_date DATE, data_start_date DATE, refreshed_at DATETIME",
-        "market_code",
-    ),
     "shop_overview": (
         "shop_id BIGINT NOT NULL, shop_name STRING, market_code STRING, currency_code STRING, shop_type STRING, "
         "status STRING, joined_date DATE, rating_average DECIMAL(3, 2) NULL, rating_count INT, follower_count INT, "
@@ -51,7 +47,7 @@ TABLES = {
         "sales_prev_7d DECIMAL(16, 2), orders_prev_7d INT, sales_30d DECIMAL(16, 2), orders_30d INT, "
         "sales_prev_30d DECIMAL(16, 2), orders_prev_30d INT, visitors_30d BIGINT, "
         "conversion_rate_30d DECIMAL(8, 4) NULL, "
-        "as_of_date DATE, refreshed_at DATETIME",
+        "as_of_date DATE, data_start_date DATE, refreshed_at DATETIME",
         "shop_id",
     ),
     "shop_sales_daily": (
@@ -141,7 +137,7 @@ class Market:
     # The markets are in two time zones. For an hour a day the western ones
     # are still on yesterday, and the stand-in is built as if in that hour,
     # so that "today" differs between markets and the app has to get it
-    # from data_status per market.
+    # per market from shop_overview.
     days_behind: int
     shop_names: tuple[str, ...]
 
@@ -525,13 +521,7 @@ class Generator:
             market.money(sum(sales_by_day[-30:])), orders_30d,
             market.money(sum(sales_by_day[-60:-30])), sum(orders_by_day[-60:-30]), visitors_30d,
             round(orders_30d / visitors_30d, 4) if visitors_30d else None,
-            as_of, self.refreshed_at))
-
-    def status(self) -> None:
-        """Emits data_status: each market's "today" and where its history starts."""
-        for market in MARKETS:
-            calendar = self.calendars[market.days_behind]
-            self.emit("data_status", (market.code, calendar[-1].date, calendar[0].date, self.refreshed_at))
+            as_of, calendar[0].date, self.refreshed_at))
 
     def wallet(self, shop_id: int, market: Market, calendar: list[Day], first_day: int, sales_by_day: list[float],
                ad_spend_by_day: list[float], penalised: bool) -> float:
@@ -751,7 +741,6 @@ async def main() -> None:
 
     loader = Loader(connection, database)
     generator = Generator(Sampler(options.seed), loader.emit, options.as_of, options.days)
-    generator.status()
     for shop_id in range(1001, 1001 + options.shops):
         generator.shop(shop_id)
         await loader.drain()

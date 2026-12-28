@@ -56,7 +56,7 @@ def shops(rows: list[dict]) -> dict:
     return {"shops": rows}
 
 
-def overview(row: dict, data_start_date: date) -> dict:
+def overview(row: dict) -> dict:
     shop_columns = ("shop_id", "shop_name", "market_code", "currency_code", "shop_type", "status", "joined_date",
                     "rating_average", "rating_count", "follower_count", "active_products")
     as_of = row["as_of_date"]
@@ -65,7 +65,7 @@ def overview(row: dict, data_start_date: date) -> dict:
         # The period before starts 2 x days - 1 days back. When the data
         # does not reach that far its sums are too small, and a change
         # worked out from them would be a rise that never happened.
-        covered = as_of - timedelta(days=2 * days - 1) >= data_start_date
+        covered = as_of - timedelta(days=2 * days - 1) >= row["data_start_date"]
 
         def compared(measure: str) -> dict:
             value, previous = row[f"{measure}_{now}"], row[f"{measure}_{before}"]
