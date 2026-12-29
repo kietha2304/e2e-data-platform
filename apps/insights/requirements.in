@@ -10,7 +10,7 @@ uvicorn
 # Make uvicorn's event loop and HTTP parser native; it picks them up by itself.
 uvloop
 httptools
-# MySQL-protocol client with a connection pool: how the app talks to StarRocks.
-asyncmy
+# How the app talks to ClickHouse: its own client, over HTTP.
+clickhouse-connect[async]
 # HTTP client for the load test's http mode.
 aiohttp

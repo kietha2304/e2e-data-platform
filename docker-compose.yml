@@ -1,7 +1,7 @@
 # E2E data platform. Services are grouped into the files below.
 # Core services (postgres-meta, rustfs, polaris) always start; the others belong
 # to groups (profiles) selected by COMPOSE_PROFILES in .env. With only
-# "starrocks" selected, the dashboard runs without the pipelines.
+# "clickhouse" selected, the dashboard runs without the pipelines.
 name: edp
 
 include:

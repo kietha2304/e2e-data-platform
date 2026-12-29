@@ -1,7 +1,9 @@
 aiohappyeyeballs==2.7.1
     # via aiohttp
 aiohttp==3.14.5
-    # via -r requirements.in
+    # via
+    #   -r requirements.in
+    #   clickhouse-connect
 aiosignal==1.4.0
     # via aiohttp
 annotated-doc==0.0.7
@@ -12,12 +14,16 @@ anyio==4.16.0
     # via
     #   fastapi
     #   starlette
-asyncmy==0.2.18
-    # via -r requirements.in
 attrs==26.1.0
     # via aiohttp
+backports-zstd==1.9.0
+    # via clickhouse-connect
+certifi==2026.11.20
+    # via clickhouse-connect
 click==8.5.1
     # via uvicorn
+clickhouse-connect==1.14.0
+    # via -r requirements.in
 fastapi==0.165.0
     # via -r requirements.in
 frozenlist==1.8.0
@@ -32,6 +38,8 @@ idna==3.20
     # via
     #   anyio
     #   yarl
+lz4==4.4.5
+    # via clickhouse-connect
 multidict==7.2.1
     # via
     #   aiohttp
@@ -63,6 +71,8 @@ typing-inspection==0.4.5
     # via
     #   fastapi
     #   pydantic
+urllib3==2.8.1
+    # via clickhouse-connect
 uvicorn==0.54.0
     # via -r requirements.in
 uvloop==0.23.0

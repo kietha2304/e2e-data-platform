@@ -1,6 +1,6 @@
 # E2E Data Platform — Design and Build Record
 
-Status: **built and verified**. Sections 1 to 9 record v1 (2026-11-24): its design, the decisions behind it, and what was measured. [Section 10](#10-v2-a-larger-shop) records v2 (2026-11-27): a source the size of a medium retailer, a full dimensional model and a catalog that explains it. Where the two differ, section 10 is current. To run the platform, see [README.md](README.md). One item is open: whether the stack now has enough memory headroom to run all day (section 10.9). [Section 11](#11-v3-access-control-with-apache-ranger) (access control with Apache Ranger) and [section 12](#12-v4-a-marketplace-with-analytics-for-merchants-and-buyers) (a marketplace, with analytics for merchants and buyers) are proposals; nothing in them is built.
+Status: **built and verified**. Sections 1 to 9 record v1 (2026-11-24): its design, the decisions behind it, and what was measured. [Section 10](#10-v2-a-larger-shop) records v2 (2026-11-27): a source the size of a medium retailer, a full dimensional model and a catalog that explains it. Where the two differ, section 10 is current. To run the platform, see [README.md](README.md). One item is open: whether the stack now has enough memory headroom to run all day (section 10.9). [Section 11](#11-v3-access-control-with-apache-ranger) (access control with Apache Ranger) and [section 12](#12-v4-a-marketplace-with-analytics-for-merchants-and-buyers) (a marketplace, with analytics for merchants and buyers) are proposals; nothing in them is built. [Section 14](#14-v6-clickhouse-instead-of-starrocks) (2026-12-30) records the move of the serving engine from StarRocks to ClickHouse; where earlier sections say StarRocks, read them as the record of their time.
 
 ## 1. What we are building
 
@@ -907,3 +907,32 @@ No load test is planned; the last instruction on that was to run no more.
 | 2 | The internal page: 46 marts in nine tabs, or start with Overview, Commercial, Sellers and Finance? | All nine. The cards share one design, so the later tabs cost little |
 | 3 | The ten new serving tables: all, or only what the present tables can show? | All. Without them the seller page gets tabs but nothing new in them, and the buyer page has no orders |
 | 4 | Comparing a shop with similar shops | Yes, with the group size limit of 13.4 |
+
+## 14. v6: ClickHouse instead of StarRocks
+
+**Decided by the user and built on 2026-12-30.** ClickHouse 26.12 replaces StarRocks 4.1.8 as the serving engine, for the insights app and for the text-to-sql agent. As before, it stores no table and reads the gold, marts and serving tables through Polaris.
+
+| Subject | With StarRocks | With ClickHouse |
+|---|---|---|
+| The agent's views | Iceberg views in `lakehouse.internal_mcp`, built through Spark by an account of their own in Polaris | ClickHouse views in its database `internal_mcp`, because ClickHouse cannot read Iceberg views |
+| The agent's metrics | An adapter of our own for MetricFlow | MetricFlow's own support for ClickHouse |
+| Accounts | Three that read; the writer was a Polaris account | Four ClickHouse users: three that read, and `internal_mcp_writer`, which can change the views in `internal_mcp` and nothing else |
+| A new version of a table | Seen at once | Seen within a minute |
+| Listing the lakehouse's tables | Works | Fails, because Polaris refuses the list for `bronze` and `silver` |
+
+What was checked before the switch:
+
+- **The insights app.** 364 requests, every endpoint and all 53 internal cards, on both engines: 352 answers were the same, 11 held the same rows in another order where the question sets none, and one build time differed by three seconds.
+- **The agent.** Its 208 metrics and 59 example queries run. 56 examples gave the same answer and one the same rows in another order. One differs in the last digit of a rounded score. In the last, cart abandonment by platform, StarRocks was wrong: it left out 1 December.
+- **Access.** Each user is refused the others' parts and every write.
+- **Without the engine.** The app starts, answers 503 while ClickHouse is away or hangs, and recovers by itself.
+
+**Speed.** Both engines were held to 2 cores and measured in turn, three rounds of the dashboard's own questions; the middle round is shown as StarRocks → ClickHouse.
+
+| Sellers at once | Straight to the engine: questions per second | 95th percentile | Through the API: questions per second | 95th percentile |
+|---|---|---|---|---|
+| 1 | 23 → 66 | 92 → 23 ms | 18 → 53 | 102 → 36 ms |
+| 10 | 58 → 116 | 305 → 160 ms | 59 → 74 | 383 → 478 ms |
+| 50 | 58 → 78 | 1,714 → 1,131 ms | 24 → 111 | 3,280 → 902 ms |
+
+The laptop was in use, so single runs differ by a factor of two to three; StarRocks was faster in one pair of 18. The agent's queries, sent two at a time, became a little slower: the middle example took 0.51 s instead of 0.38 s, and the middle metric 0.09 s instead of 0.05 s. One metric is much slower: `coins_outstanding` takes about 12 s, where StarRocks took under 1 s.

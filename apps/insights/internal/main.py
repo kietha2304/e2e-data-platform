@@ -1,6 +1,6 @@
 """The internal insights page: the marts, for the marketplace's own teams.
 
-app.main serves it at /internal/. It has a StarRocks user and a connection pool
+app.main serves it at /internal/. It has a ClickHouse user and a connection pool
 of its own: the questions sellers and buyers ask go through a user that cannot
 read the marts.
 
@@ -36,7 +36,7 @@ BUILT_SECONDS = 600
 
 settings = load_internal_settings()
 statements = Statements(settings.tables)
-# Started and stopped by app.main.
+# Stopped by app.main.
 engine = Engine(settings)
 
 

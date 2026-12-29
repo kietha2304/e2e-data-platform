@@ -3,7 +3,7 @@
 An open lakehouse that runs on one machine with Docker Compose. It ingests the operational database of a simulated online marketplace by incremental batch and by change data capture, builds bronze, silver, gold, marts and serving layers as Iceberg tables, and serves two kinds of reader from the same tables:
 
 - **The marketplace company's own people**, who query everything through Spark: analysts in a SQL client, and dbt, which builds the models.
-- **The marketplace's sellers**, who open a dashboard of their own shop. It is answered by StarRocks, an engine built for many short queries, reading the same Iceberg tables.
+- **The marketplace's sellers**, who open a dashboard of their own shop. It is answered by ClickHouse, an engine built for many short queries, reading the same Iceberg tables.
 
 The source is modelled on Shopee and Lazada: about 6,000 shops selling to 400,000 users in six South-East Asian countries, with checkouts split into one order per shop, cash on delivery, escrow and seller wallets, vouchers and coins, mega-sale days, sellers' advertising, parcels scanned on their way, returns and disputes. A year of history is generated on first start: 36 million rows in 58 tables.
 
@@ -14,7 +14,7 @@ The source is modelled on Shopee and Lazada: about 6,000 shops selling to 400,00
 ### Two ways in, one copy of the data
 
 ```
- Merchants, buyers ──► insights app ──► StarRocks ──┐
+ Merchants, buyers ──► insights app ──► ClickHouse ─┐
                                                     ├──► Polaris ──► Iceberg on RustFS
  Analysts, dbt ──────► Kyuubi ────────► Spark ──────┘
  Airflow ─────────────────────────────► Spark jobs: ingestion, silver, maintenance
@@ -23,7 +23,7 @@ The source is modelled on Shopee and Lazada: about 6,000 shops selling to 400,00
 There is one copy of every table, in Iceberg on RustFS, and one catalog, Polaris, that says where each table is and who may read it. Two engines read it:
 
 - **Spark**, through the SQL endpoint Kyuubi, for the platform's own work and its people: the ingestion jobs, dbt's models, and any query an analyst writes. It can read and write everything.
-- **StarRocks**, for applications: many small queries at once, each about one shop or one buyer. It stores no data, and the user applications log in as can only read the `serving` tables. The insights app sends it a fixed set of questions; a seller's browser only ever talks to the app.
+- **ClickHouse**, for applications: many small queries at once, each about one shop or one buyer. It stores no data, and the user the insights app logs in as can only read the `serving` tables. The insights app sends it a fixed set of questions; a seller's browser only ever talks to the app.
 
 ### Data flow
 
@@ -69,7 +69,7 @@ There is one copy of every table, in Iceberg on RustFS, and one catalog, Polaris
                                           │  reads gold, marts, serving       │
                                           ▼                                   ▼
  ┌─ SERVING ────────────────────────────────────────────────────────────────────────┐
- │  StarRocks      SQL engine for applications. It stores nothing: it queries the   │
+ │  ClickHouse     SQL engine for applications. It stores nothing: it queries the   │
  │                 Iceberg tables through Polaris                                   │
  │  Insights app   the merchant dashboard and its API: a fixed set of questions,    │
  │                 one shop at a time                                               │
@@ -132,7 +132,7 @@ Airflow has five DAGs. The two ingestion DAGs run on a clock. `transform_gold` s
 
 ### Services
 
-The core always runs. The other groups are optional and are chosen by `COMPOSE_PROFILES` in `.env`; the default is `airflow,cdc,starrocks`. A service listed under two groups starts with either. With `starrocks` alone the dashboard runs without the pipelines: `make up-dashboard` does that. The definitions are in [compose/](compose/), one file per area: `storage.yml`, `lakehouse.yml`, `streaming.yml`, `airflow.yml` and `serving.yml`.
+The core always runs. The other groups are optional and are chosen by `COMPOSE_PROFILES` in `.env`; the default is `airflow,cdc,clickhouse`. A service listed under two groups starts with either. With `clickhouse` alone the dashboard runs without the pipelines: `make up-dashboard` does that. The definitions are in [compose/](compose/), one file per area: `storage.yml`, `lakehouse.yml`, `streaming.yml`, `airflow.yml` and `serving.yml`.
 
 | Group | Service | On `localhost` | Memory limit | Keeps its data in |
 |---|---|---|---|---|
@@ -148,7 +148,7 @@ The core always runs. The other groups are optional and are chosen by `COMPOSE_P
 | `airflow` | `airflow-apiserver` | 8080 (UI) | 1.25 GB | `postgres-meta` |
 | | `airflow-scheduler` | | 3.5 GB | `postgres-meta`, and the volumes `airflow-logs`, `dbt-state` and `spark-checkpoints` |
 | | `airflow-dag-processor` | | 768 MB | `postgres-meta` |
-| `starrocks` | `starrocks` | 9030 (SQL, MySQL protocol) | 4 GB | Volumes `starrocks-meta` and `starrocks-storage`: its users and the catalog definition, no lakehouse data |
+| `clickhouse` | `clickhouse` | 8123 (SQL over HTTP) | 3 GB | Volume `clickhouse-data`: its users, the catalog definition, the views of the text-to-sql agent and its traces, no lakehouse data |
 | | `insights` | 8090 (all insights pages) | 512 MB | Nothing |
 | `traffic` | `traffic` | | 64 MB | Nothing |
 
@@ -165,14 +165,14 @@ The memory limits add up to more than Docker has: each one stops a single servic
 | Apache Kafka | 4.2.2 | `kafka` | Keeps the change events until the CDC job loads them. One broker. |
 | Apache Spark | 4.1.4 | `spark-master`, `spark-worker` | The processing engine of the platform. The master hands out work and the worker runs it. It runs the ingestion, silver and maintenance jobs that Airflow submits, and every query that arrives through Kyuubi. |
 | Apache Kyuubi | 1.12.0 | `kyuubi` | The SQL endpoint for people and for dbt (JDBC, `localhost:10000`). It runs their queries on Spark, and lets SQL clients browse the lakehouse tables. |
-| Apache Iceberg | 1.12.0 | a library inside Spark and StarRocks | The table format. A table is a set of Parquet data files plus metadata that records every snapshot of it. That is what gives the lakehouse transactions, `MERGE`, schema changes and time travel, and lets two engines read the same tables. |
+| Apache Iceberg | 1.12.0 | a library inside Spark; ClickHouse reads the format itself | The table format. A table is a set of Parquet data files plus metadata that records every snapshot of it. That is what gives the lakehouse transactions, `MERGE`, schema changes and time travel, and lets two engines read the same tables. |
 | Apache Polaris | 1.9.0 | `polaris` | The Iceberg REST catalog. It records which tables exist and where each one's current metadata is, decides who may read or write what, and hands engines short-lived storage credentials. |
 | RustFS | 1.0.6 | `rustfs` | Object storage with an S3 API. It holds every lakehouse file, data and metadata, in the bucket `lakehouse`. |
 | dbt | core 1.12.7, spark 1.11.1 | inside Airflow tasks | Builds the gold, marts and serving tables from silver as SQL models, and tests them. It sends its SQL through Kyuubi. |
 | Cosmos | 1.16.0 | inside Airflow | Turns the nightly marts of the dbt project into Airflow tasks, one per mart, which builds it and runs its tests. Gold does not use it: one dbt process builds all of it. |
 | Apache Airflow | 3.4.0 | `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor` | Orchestration. The scheduler starts the DAG runs and runs their tasks itself, so Spark drivers and dbt run in its container. The API server serves the UI. The DAG processor reads the DAG files. |
-| StarRocks | 4.1.8 | `starrocks` | The engine for applications. It reads the `gold`, `marts` and `serving` tables through an external catalog on Polaris and runs queries on its own processes, in parallel and with caches. It stores nothing of its own. The all-in-one image runs its two processes in one container: a frontend that plans queries and a backend that runs them. |
-| Insights app | this repository | `insights` | The merchant dashboard and the API behind it, in Python ([apps/insights](apps/insights)). It asks StarRocks a fixed set of questions about one shop at a time. |
+| ClickHouse | 26.12.11 | `clickhouse` | The engine for applications. It reads the `gold`, `marts` and `serving` tables through its database `lakehouse`, which is the Polaris catalog, and runs the queries itself, in parallel and with caches. It stores no copy of the lakehouse; its database `internal_mcp` holds the views the text-to-sql agent reads. |
+| Insights app | this repository | `insights` | The merchant dashboard and the API behind it, in Python ([apps/insights](apps/insights)). It asks ClickHouse a fixed set of questions about one shop at a time. |
 | PostgreSQL (metadata) | 18 | `postgres-meta` | The platform's own state, in two databases: `polaris` and `airflow`. It holds no business data. |
 
 Five more containers run at every start, do one setup task and exit:
@@ -181,9 +181,9 @@ Five more containers run at every start, do one setup task and exit:
 |---|---|
 | `rustfs-setup` | The `lakehouse` bucket in RustFS |
 | `polaris-bootstrap` | Polaris's realm and root account |
-| `polaris-setup` | The catalog; its namespaces (`bronze`, `silver`, `gold`, `marts`, `serving`, `internal_mcp`, `default`); the roles; and three service accounts: `svc_engine` (Spark and dbt, read and write), `svc_serving` (StarRocks, read only, `gold`, `marts`, `serving` and `internal_mcp` only) and `internal_mcp_writer` (the dbt project of the text-to-sql agent, only the views in `internal_mcp`) |
+| `polaris-setup` | The catalog; its namespaces (`bronze`, `silver`, `gold`, `marts`, `serving`, `default`); the roles; and two service accounts: `svc_engine` (Spark and dbt, read and write) and `svc_serving` (ClickHouse, read only, `gold`, `marts` and `serving` only) |
 | `airflow-init` | Airflow's database, the admin user and the `spark` pool |
-| `starrocks-setup` | StarRocks's root password on a new install, the external catalog `lakehouse` on Polaris, and the users that read it: `insights_external`, which reads `serving` and which the insights app logs in as, and `insights_internal`, which reads `gold`, `marts` and `internal_mcp` and which its internal page logs in as; and `internal_mcp_reader`, which the MCP server of the text-to-sql agent logs in as and which reads only `internal_mcp` |
+| `clickhouse-setup` | ClickHouse's databases `lakehouse` (the Polaris catalog) and `internal_mcp` (views), and four users: `insights_external`, which reads `serving` and which the insights app logs in as; `insights_internal`, which reads `gold`, `marts` and `internal_mcp` and which its internal page logs in as; `internal_mcp_writer`, which the dbt project of the text-to-sql agent builds the views in `internal_mcp` with; and `internal_mcp_reader`, which that agent's MCP server logs in as and which reads only `internal_mcp` |
 
 ## The data
 
@@ -321,7 +321,7 @@ After `make dags` the first load takes about 50 minutes at full size: ingestion 
 | Spark master | http://localhost:8085 | none |
 | RustFS console | http://localhost:9001 | `rustfsadmin` / `RUSTFS_SECRET_KEY` in `.env` |
 
-`make passwords` prints every login. Query the lakehouse with `make sql` (Spark) or `make serve-sql` (StarRocks); the source database is on `localhost:5434` (`make psql-prod`).
+`make passwords` prints every login. Query the lakehouse with `make sql` (Spark) or `make serve-sql` (ClickHouse); the source database is on `localhost:5434` (`make psql-prod`).
 
 `make init`, which `make up` runs first, checks that `.env` exists. The repository has no template for it, so a new install needs a `.env` copied from an existing one.
 
@@ -355,23 +355,23 @@ To bring the platform up step by step, run these from the repository root, in th
 | 10 | `docker compose up -d --wait airflow-apiserver` | Airflow's UI and API. `airflow-init` runs first. | Open http://localhost:8080 |
 | 11 | `docker compose up -d --wait airflow-dag-processor` | The process that reads the DAG files | See the five DAGs in the UI |
 | 12 | `docker compose up -d --wait airflow-scheduler` | The scheduler, which also runs the tasks | |
-| 13 | `docker compose up -d --wait starrocks starrocks-setup` | StarRocks, then its catalog and users | `make serve-sql` |
+| 13 | `docker compose up -d --wait clickhouse clickhouse-setup` | ClickHouse, then its databases and users | `make serve-sql` |
 | 14 | `docker compose up -d --wait insights` | The insights app: the internal, seller and buyer pages | Open http://localhost:8090 |
 | 15 | `make dags` | Nothing new. Unpauses the DAGs so the pipelines run. | Watch the runs in Airflow |
 
 Notes on the steps:
 
 - **Step 9.** `make connector` registers the Debezium connector and needs step 7. If you skip it, the first run of `ingest_marketplace_cdc` registers it. Debezium captures changes from that moment on; a table's existing rows are loaded by the first run of that DAG.
-- **Step 13.** StarRocks takes about half a minute to turn healthy. The dashboard answers once `transform_gold` has built the serving tables.
+- **Step 13.** ClickHouse is healthy within seconds. The dashboard answers once `transform_gold` has built the serving tables.
 - **Step 15.** Airflow remembers which DAGs are unpaused, so this is needed only on a new install or after `make clean`. Running it again does no harm.
-- **Groups.** Steps 1, 3 and 4 are the core. Step 2 is the `source` group and steps 5 to 7 are `spark`; both also start with `airflow`. Steps 8 and 9 are the `cdc` group, 10 to 12 `airflow`, 13 and 14 `starrocks`, the same names as in `COMPOSE_PROFILES`. `traffic` is left out on purpose for now.
+- **Groups.** Steps 1, 3 and 4 are the core. Step 2 is the `source` group and steps 5 to 7 are `spark`; both also start with `airflow`. Steps 8 and 9 are the `cdc` group, 10 to 12 `airflow`, 13 and 14 `clickhouse`, the same names as in `COMPOSE_PROFILES`. `traffic` is left out on purpose for now.
 - **Stopping one service.** `docker compose stop <service>` stops it and keeps its data. Its command above starts it again.
 
 ## The internal page
 
 http://localhost:8090/internal is for the marketplace's own teams: nine tabs (overview, commercial, growth, sellers, marketing, advertising, logistics, finance, support) with 53 cards on 46 of the marts. Two filters apply to the whole page: one market or all six, and this month or the last 3, 6 or 12. Cards that show something else, such as the last 90 days, say so beside their title, and each card names its mart and when it was built.
 
-The same `insights` service serves all three pages. The internal one logs in to StarRocks as a user of its own (`insights_internal`, which reads `gold` and `marts`); the seller and buyer pages use `insights_external`, which cannot. It shows no buyer's name or contact details. There is no login: before anyone outside the company can reach that address, `/internal/` needs one.
+The same `insights` service serves all three pages. The internal one logs in to ClickHouse as a user of its own (`insights_internal`, which reads `gold` and `marts`); the seller and buyer pages use `insights_external`, which cannot. It shows no buyer's name or contact details. There is no login: before anyone outside the company can reach that address, `/internal/` needs one.
 
 ## The merchant dashboard
 
@@ -400,7 +400,7 @@ http://localhost:8090/buyer is what one buyer sees of their own shopping: orders
 
 ### How a question is answered
 
-The page asks the API, never the engine. The API ([apps/insights/app](apps/insights/app)) knows a fixed set of questions about one shop or buyer, takes the shop from the address, checks every parameter, and sends StarRocks one statement on one table of `lakehouse.serving` with the shop's id and literal dates. No statement joins another table:
+The page asks the API, never the engine. The API ([apps/insights/app](apps/insights/app)) knows a fixed set of questions about one shop or buyer, takes the shop from the address, checks every parameter, and sends ClickHouse one statement on one table of `lakehouse.serving` with the shop's id and literal dates. No statement joins another table:
 
 - What "today" is for each market, and the day its history starts, come from `serving.shop_overview`, which the API reads once a minute and keeps in memory.
 - A shop's market is asked once and remembered; a shop never changes market.
@@ -416,37 +416,36 @@ The page asks the API, never the engine. The API ([apps/insights/app](apps/insig
 | `GET /api/shops/{shop_id}/ratings` | `limit` (1 to 50) |
 | `GET /api/buyers` | `q` (the first digits of a number), `limit` (1 to 50) |
 | `GET /api/buyers/{user_id}/overview`, `/monthly-spend`, `/categories` | `months` (1 to 36), `limit` |
-| `GET /healthz` | 200 when StarRocks answers within 3 seconds |
+| `GET /healthz` | 200 when ClickHouse answers within 3 seconds |
 
 Every answer carries a `Server-Timing` header with the time spent in the engine and in all. An unknown shop is a 404, a bad parameter a 422. The interactive API description is at http://localhost:8090/docs. More in [apps/insights/README.md](apps/insights/README.md).
 
 ### How fast it is
 
-Measured on 2026-11-29 on the development machine (16 GB, 12 GB for Docker), with the marketplace at full size and the pipelines paused. `make loadtest` simulates sellers opening the dashboard: each simulated seller picks a shop, busy shops more often, and asks the dashboard's nine questions in turn, as fast as the answers come back. 20 seconds per level after 5 seconds of warm-up; no errors at any level.
+Measured on 2026-12-30 on the development machine (8 cores, 16 GB, 12 GB for Docker), with the marketplace at full size, the pipelines stopped and ClickHouse held to 2 cores. The load test simulates sellers opening the dashboard: each simulated seller picks a shop, busy shops more often, and asks the dashboard's nine questions in turn, as fast as the answers come back. The figures are the middle one of three rounds of 6 seconds per level; no question failed.
 
-| Sellers at once | Straight to StarRocks: questions per second | median | 95th percentile | Through the API: questions per second | median | 95th percentile |
+| Sellers at once | Straight to ClickHouse: questions per second | median | 95th percentile | Through the API: questions per second | median | 95th percentile |
 |---|---|---|---|---|---|---|
-| 1 | 41 | 22 ms | 36 ms | 46 | 21 ms | 28 ms |
-| 10 | 277 | 31 ms | 70 ms | 319 | 28 ms | 55 ms |
-| 25 | 362 | 60 ms | 130 ms | 278 | 78 ms | 184 ms |
-| 50 | 297 | 152 ms | 314 ms | 256 | 177 ms | 372 ms |
-| 100 | 190 | 396 ms | 1,347 ms | 215 | 422 ms | 915 ms |
+| 1 | 66 | 14 ms | 23 ms | 53 | 16 ms | 36 ms |
+| 10 | 116 | 88 ms | 160 ms | 74 | 89 ms | 478 ms |
+| 50 | 78 | 558 ms | 1,131 ms | 111 | 432 ms | 902 ms |
 
-So in these runs StarRocks answered about 300 to 360 dashboard questions a second at its best, which is 35 to 40 complete page loads a second, with most answers well under a tenth of a second up to about 25 sellers at once. Beyond that it is saturated: answers wait for one another and throughput falls. The load-test client never used more than 4% of a core, so the engine was the limit.
+One seller's page asks nine questions, so about 100 questions a second is some 11 page loads a second. Beyond about ten questions at a time ClickHouse's two cores are busy: answers wait for one another. That is why the API asks at most ten at a time (`INSIGHTS_POOL_SIZE` in [compose/serving.yml](compose/serving.yml)) and lets the others wait.
 
 What these numbers do not cover:
 
-- **How much they vary.** A shorter repeat straight to StarRocks on the same day, 12 seconds per level, gave 171, 177 and 226 questions a second at 10, 25 and 50 sellers: between half and three quarters of the figures above. The cause has not been looked into, so read the table as what the laptop can reach, not what it always gives.
-- **The pipelines running at the same time.** StarRocks shares the laptop's CPUs with Spark. An earlier measurement on the old data, with ingestion, maintenance and dbt all running, gave about 52 small queries a second at about a second each, a tenth of the quiet figure. Measured on the marketplace's tables, it has not been.
-- **Sizing.** StarRocks runs here in one container capped at 4 GB, a 1.5 GB frontend heap and a 1.5 GB backend. The figures above were measured with a 768 MB heap and a 3 GB cap. That was enough for the dashboard's short queries, but the frontend ran out of memory and restarted when four clients sent it metric queries without a pause. On real servers it would have several backends; nothing here says how it scales.
+- **How much they vary.** The laptop was in use during the measurement, and the same question took 6 to 31 ms of CPU time within the hour. At 10 sellers, the runs of that night straight to ClickHouse gave between 76 and 216 questions a second. To compare two versions, run them in turn, several times.
+- **Compared with StarRocks**, which ClickHouse replaced that day. The two were measured in turn, on the same 2 cores. ClickHouse answered more questions a second in 17 of the 18 pairs; straight to the engine, 1.3 to 2.9 times as many in the middle round. It holds about 1 GB of memory after a load test, where StarRocks held about 3.4 GB.
+- **The pipelines running at the same time.** ClickHouse shares the laptop's CPUs with Spark. This has not been measured.
+- **Sizing.** On real servers there would be several ClickHouse servers; nothing here says how it scales.
 
-To measure again: `make loadtest` (straight to StarRocks) or `make loadtest MODE=http` (through the API), with `LEVELS=1,10,25,50,100` and `DURATION=30` to change the defaults. Results are printed and written to `apps/insights/loadtest/results/`.
+To measure again: `make loadtest` (straight to ClickHouse) or `make loadtest MODE=http` (through the API), with `LEVELS=1,10,25,50,100` and `DURATION=30` to change the defaults. Results are printed and written to `apps/insights/loadtest/results/`.
 
 ## Querying
 
 ### Spark, for anything
 
-`make sql` opens a prompt on the SQL endpoint. Any JDBC client works too: in DBeaver, create an **Apache Spark** (or Apache Hive) connection to host `localhost`, port `10000`, any username, empty password (`jdbc:hive2://localhost:10000`). The tree shows the namespaces `bronze`, `silver`, `gold`, `marts`, `serving` and `internal_mcp`, with every table, its columns and the table's description.
+`make sql` opens a prompt on the SQL endpoint. Any JDBC client works too: in DBeaver, create an **Apache Spark** (or Apache Hive) connection to host `localhost`, port `10000`, any username, empty password (`jdbc:hive2://localhost:10000`). The tree shows the namespaces `bronze`, `silver`, `gold`, `marts` and `serving`, with every table, its columns and the table's description.
 
 ```sql
 SELECT market_code, date_day, orders, gmv_usd, cancellation_rate, cod_share, revenue_usd
@@ -473,23 +472,34 @@ The endpoint is Apache Kyuubi, which runs the queries on the Spark cluster. Thre
 - **A query can wait for the cluster.** Reading a table needs the cluster's one executor. While an ingestion or maintenance job has it, a query waits until that job ends, usually a minute or two.
 - **The application can restart under you.** It exits when its heap fills, and it is the process Linux ends first when Docker runs out of memory. The call in progress fails, and calls keep failing until a new application is up, about a minute later. Reconnect and send the query again.
 
-### StarRocks, for quick reads of the serving tables
+### ClickHouse, for quick reads of the serving tables
 
-`make serve-sql` opens a prompt on StarRocks as the read-only user `insights_external`. Any MySQL client or driver works: host `127.0.0.1`, port `9030`, user `insights_external`, password `STARROCKS_EXTERNAL_PASSWORD` from `.env`. Tables are named `lakehouse.<namespace>.<table>`.
+`make serve-sql` opens a prompt on ClickHouse as the read-only user `insights_external`. Any ClickHouse client or driver works: in DBeaver, create a **ClickHouse** connection to host `localhost`, port `8123`, database `lakehouse`, user `insights_external`, password `CLICKHOUSE_EXTERNAL_PASSWORD` from `.env`. The namespace is part of a table's name, so the name goes in backticks: `` lakehouse.`<namespace>.<table>` ``.
 
 ```sql
 SELECT shop_id, shop_name, market_code, sales_7d, orders_7d, rating_average
-FROM lakehouse.serving.shop_overview
+FROM lakehouse.`serving.shop_overview`
 ORDER BY sales_7d DESC
 LIMIT 10;
 
 SELECT order_date, orders, sales_amount, average_order_value
-FROM lakehouse.serving.shop_sales_daily
+FROM lakehouse.`serving.shop_sales_daily`
 WHERE shop_id = 113 AND order_date >= '2026-11-01'
 ORDER BY order_date;
 ```
 
-`insights_external` can read `serving` and nothing else: StarRocks does not list the other namespaces to it, and refuses it their tables and any write. `insights_internal` (password `STARROCKS_INTERNAL_PASSWORD`) is the same for `gold`, `marts` and `internal_mcp`; `gold.dim_users` holds names, emails and phone numbers. `internal_mcp_reader` (password `STARROCKS_MCP_READER_PASSWORD`) reads only `internal_mcp`: views on `gold` that leave out personal data, for the text-to-sql agent. The agent's own dbt project builds them through Kyuubi. For the layers below, use the SQL endpoint (`make sql`). StarRocks's administrator, `root`, can also read `gold` and `marts`; Polaris refuses StarRocks everything in `bronze` and `silver`.
+Each user reads its own part and can write nothing:
+
+| User | Password in `.env` | Reads | For |
+|---|---|---|---|
+| `insights_external` | `CLICKHOUSE_EXTERNAL_PASSWORD` | `serving` | The seller and buyer pages, and SQL clients |
+| `insights_internal` | `CLICKHOUSE_INTERNAL_PASSWORD` | `gold`, `marts`, `internal_mcp` | The internal page. `gold.dim_users` holds names, emails and phone numbers |
+| `internal_mcp_reader` | `CLICKHOUSE_MCP_READER_PASSWORD` | `internal_mcp` | The MCP server of the text-to-sql agent |
+| `internal_mcp_writer` | `CLICKHOUSE_MCP_WRITER_PASSWORD` | `gold`, `marts`, `serving` | The agent's dbt project. It writes too, but only the views in `internal_mcp` |
+
+`internal_mcp` is a database in ClickHouse, not a namespace of the lakehouse: views on `gold`, `marts` and `serving` that leave out personal data. For `bronze` and `silver`, use the SQL endpoint (`make sql`); Polaris refuses ClickHouse everything in them.
+
+ClickHouse differs from Spark in three ways that show up here. The tables of `lakehouse` cannot be listed, so `SHOW TABLES` fails on it and the tree in DBeaver stays empty: ClickHouse asks for the tables of every namespace, and Polaris refuses it `bronze` and `silver`. Look a name up in Spark. A table's new version is seen up to a minute after it was written, because its current version is looked up once a minute. And the views Spark can create in the lakehouse cannot be read from ClickHouse.
 
 ### The source database
 
@@ -541,7 +551,7 @@ All Spark and dbt tasks share the Airflow pool `spark`, which has five slots. A 
 | `transform_marts_daily` | 11.8 minutes for the 37 marts, then about a minute for the checks | |
 | `maintain_lakehouse` | 3.8 minutes, 1.5 of them work. It ran before silver was built, so a routine night will take longer | Not measured |
 
-While gold is being built, every two hours, ingestion waits. Spark's four cores are then 89% busy and the whole machine is close to its limit, so more models at a time would not make it faster; heavy queries on StarRocks at the same moment make it slower.
+While gold is being built, every two hours, ingestion waits. Spark's four cores are then 89% busy and the whole machine is close to its limit, so more models at a time would not make it faster; heavy queries on ClickHouse at the same moment make it slower.
 
 Tables refresh at different speeds, so gold can briefly hold an order whose user, shop, product or voucher has not arrived yet (orders come by CDC within minutes, the others with the hourly batch). The dbt checks that compare such a fact with its dimension therefore warn instead of failing, and run once a night (`nightly_checks` in `transform_marts_daily`); the gap closes on the next batch load.
 
@@ -603,7 +613,7 @@ SQL in this repository is written with keywords, types and function names in upp
 
 ## Operations
 
-**Memory.** Measured during the first load at full size, sampled every 20 seconds, with StarRocks and the dashboard running: the containers held about 7.1 GB between runs and 8.9 GB at most, the VM never had less than 2.3 GB free, and swap was all but full at the worst moment. Linux killed nothing, though the SQL endpoint's Spark application ran out of its own heap (see below). That is close to the edge: the Spark worker runs one executor at a time (`SPARK_WORKER_MEMORY` in `.env`), and StarRocks was capped at 3 GB. It is now capped at 4 GB, so a full load leaves up to 1 GB less free than this. `make mem` shows use per container.
+**Memory.** Measured during the first load at full size, sampled every 20 seconds, with the dashboard and StarRocks, the serving engine until 2026-12-30, running: the containers held about 7.1 GB between runs and 8.9 GB at most, the VM never had less than 2.3 GB free, and swap was all but full at the worst moment. Linux killed nothing, though the SQL endpoint's Spark application ran out of its own heap (see below). That is close to the edge: the Spark worker runs one executor at a time (`SPARK_WORKER_MEMORY` in `.env`), and StarRocks was capped at 3 GB. ClickHouse, which replaced it, has the same cap and uses less: about 1 to 1.5 GB after a load test. A full load has not been measured with it. `make mem` shows use per container.
 
 **When the SQL endpoint runs out of heap.** The Spark application behind Kyuubi has a 1 GB heap (`spark.driver.memory` in [kyuubi/conf/kyuubi-defaults.conf](kyuubi/conf/kyuubi-defaults.conf)). If it fills up, the application exits and Kyuubi starts a new one; the dbt model under way fails and is retried, so that model is not at fault. This happened in every full-size gold run until 2026-12-28, when all queries began to share one Spark session (`kyuubi.engine.user.isolated.spark.session`). To check:
 
@@ -617,7 +627,7 @@ docker exec edp-kyuubi-1 sh -c 'grep -H OutOfMemoryError /opt/kyuubi/work/*/kyuu
 docker run --rm --privileged --pid=host alpine dmesg | grep "Out of memory"
 ```
 
-The Spark worker, Kyuubi, StarRocks and Airflow containers set `MALLOC_ARENA_MAX=2` to hold down what their processes use outside the heap. If it still happens, give Docker more memory or swap (Settings → Resources), or stop the `starrocks` group while you are not using the dashboard.
+The Spark worker, Kyuubi and Airflow containers set `MALLOC_ARENA_MAX=2` to hold down what their processes use outside the heap. If it still happens, give Docker more memory or swap (Settings → Resources), or stop the `clickhouse` group while you are not using the dashboard.
 
 **CDC stopped.** If `ingest_marketplace_cdc` fails on its `connector` task with "Unable to obtain valid replication slot", Postgres has dropped the slot, usually because far more log was written than the slot could hold back. This happened once, during the first full-size load, before the heartbeat existed. `make cdc-status` shows the slot's state; `state=lost` means it is gone. To recover:
 
@@ -641,7 +651,9 @@ Changes made to the CDC tables between the loss and the restart are not in Kafka
 
 **Rebuilding silver.** `make run-silver ARGS=--full-refresh` rebuilds silver from bronze. Add `--tables orders,payments` to `ARGS` to rebuild only some.
 
-**StarRocks.** Its settings are applied at every start by [starrocks/start.sh](starrocks/start.sh): the sizes of its two processes, background statistics switched off (it would otherwise analyse every table again each time dbt rebuilds it, and compete with the dashboard for the CPU), and the root password. The image's own start-up logs in as root, without a password the first time and with one afterwards, so `start.sh` leaves a marker in the `starrocks-meta` volume once the password is set. Deleting that volume starts StarRocks from nothing, and `starrocks-setup` sets it up again. The catalog is defined by [starrocks/setup.sh](starrocks/setup.sh), which also switches off the report StarRocks would otherwise send Polaris after every query.
+**ClickHouse.** Its server settings are in [clickhouse/server.xml](clickhouse/server.xml): cache sizes for a laptop, and only the log of queries kept, for a week. Its databases, users and their limits are defined by [clickhouse/setup.sh](clickhouse/setup.sh), which `clickhouse-setup` runs at every start and which is safe to run again: `docker compose up clickhouse-setup`. Change a password in `.env` and run it to apply the change. Deleting the volume `clickhouse-data` loses the views in `internal_mcp`, which the text-to-sql agent's dbt project builds again, and the agent's traces, which nothing brings back.
+
+**What the text-to-sql agent keeps here.** The agent is a project of its own and uses this platform's stores. In `postgres-meta`: the databases `analytics_agent` (its chats) and `langfuse`. In ClickHouse: the databases `internal_mcp` (its views) and `langfuse` (its traces). In RustFS: the bucket `langfuse`. Its own scripts create them, each with a user that reaches nothing else, and `make clean` deletes them with everything else.
 
 **Upgrading.** Image versions are in `.env`. Library versions (Iceberg jars, dbt, Cosmos) are in [docker/Dockerfile](docker/Dockerfile); run `make build` after changing them. Spark is held at 4.1 because Iceberg 1.12 publishes no runtime for a newer Spark.
 
@@ -658,7 +670,6 @@ The marketplace replaced the original single shop on 2026-11-28. The design, the
 | CDC | Repaired after the slot was lost during the first full-size load, and the heartbeat now keeps the slot moving. The connector and the slot are healthy, and the DAG's `connector` check has passed since, but the stack was stopped before a run got as far as loading bronze and silver |
 | Traffic simulator | **Not rewritten.** [scripts/traffic.sql](scripts/traffic.sql) belongs to the old shop and fails on these tables, so `traffic` is off and the source does not change after it is generated. Until it is rewritten, CDC and the incremental batch loads have nothing new to carry |
 | Access control for the marketplace's own people | Designed (Apache Ranger with Kyuubi's Spark plugin, [PLAN.md](PLAN.md) section 11), not built |
-| Kyuubi in front of StarRocks for internal SQL users | Not built |
 | The dashboard while the pipelines run, and a routine night of `maintain_lakehouse` | Not measured at full size |
 
 ## Security
@@ -668,10 +679,10 @@ This setup is for one machine. Before putting it on a shared server, note what i
 - Every port is bound to `127.0.0.1`. `HOST_BIND` in `.env` controls this.
 - There is no TLS between services.
 - The Spark SQL endpoint has no authentication.
-- **The merchant dashboard has no login.** Anyone who reaches it can open any shop. What it does have: the browser only talks to the API, the API only asks a fixed set of questions about the shop in the address, with every parameter checked and bound, and it logs in to StarRocks as `insights_external`, which can only read, and only `serving`.
-- **StarRocks** reads the catalog as `svc_serving`, which Polaris lets open the `gold`, `marts`, `serving` and `internal_mcp` namespaces and nothing else, and reads files with the short-lived credentials Polaris hands out per table. It holds no storage key. Its user `insights_external`, which the dashboard and `make serve-sql` log in as, can read only `serving`; `insights_internal` can read only `gold`, `marts` and `internal_mcp`, and `internal_mcp_reader` only `internal_mcp`. Never give StarRocks a catalog whose account may write views: version 4.1.8 lets any of its users drop or alter a view in an external catalog, and only Polaris refuses it.
+- **The merchant dashboard has no login.** Anyone who reaches it can open any shop. What it does have: the browser only talks to the API, the API only asks a fixed set of questions about the shop in the address, with every parameter checked and bound, and it logs in to ClickHouse as `insights_external`, which can only read, and only `serving`.
+- **ClickHouse** reads the catalog as `svc_serving`, which Polaris lets open the `gold`, `marts` and `serving` namespaces and nothing else, and reads files with the short-lived credentials Polaris hands out per table. It holds no storage key. Its users are held to their own part by grants and by a read-only setting (see [Querying](#querying)). Its administrator can read whatever `svc_serving` can.
 - Secrets are in `.env` and are passed to containers as environment variables.
-- Polaris uses the RustFS admin keys to issue short-lived credentials. Spark, dbt and StarRocks never hold storage keys; they authenticate to Polaris with their own accounts.
+- Polaris uses the RustFS admin keys to issue short-lived credentials. Spark, dbt and ClickHouse never hold storage keys; they authenticate to Polaris with their own accounts.
 - Columns with personal data (users' email, name and phone, addresses) are described as such, but nothing masks or restricts them yet.
 - There are no backups.
 
@@ -690,7 +701,7 @@ ingestion/            sources.yml and the Debezium connector config
 spark/jobs/           batch ingest, CDC ingest, silver build, maintenance
 spark/conf/           Spark settings shared by the cluster and Airflow
 kyuubi/conf/          settings of the SQL endpoint
-starrocks/            how StarRocks starts, and its catalog and users
+clickhouse/           ClickHouse's settings, and its databases and users
 apps/insights/        the merchant dashboard, its API, and the load test
 airflow/dags/         the five DAGs
 dbt/                  staging, gold, marts and serving models, their descriptions and tests

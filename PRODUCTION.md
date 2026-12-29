@@ -21,7 +21,7 @@ The platform serves two kinds of reader, and they need different things. Agree o
 
 Three things follow directly from these targets:
 
-- **The dashboard must not share CPUs with Spark.** On the laptop, StarRocks answered about 360 dashboard questions a second when Spark was idle, and about a tenth of that while ingestion and dbt ran. In production the serving engine and the batch engine run on separate machines.
+- **The dashboard must not share CPUs with Spark.** On the laptop, the serving engine of the time (StarRocks) answered about a tenth as many dashboard questions a second while ingestion and dbt ran as when Spark was idle. In production the serving engine and the batch engine run on separate machines.
 - **The seller comes from the login, not from the address.** Today the API takes the shop from the URL (`/api/shops/{shop_id}/...`) and anyone can open any shop. In production the shop must come from the seller's authenticated session.
 - **A failure in the hourly pipeline must not take the dashboard down.** Serving tables are replaced whole by each dbt run. If a run fails, the previous tables stay in place, and the dashboard shows older data, with `refreshed_at` in `shop_overview` saying how old.
 
@@ -82,7 +82,7 @@ Three things follow directly from these targets:
                                         │ reads gold, marts, serving
                                         ▼
  ┌─ SERVING (its own nodes) ────────────────────────────────────────────────────┐
- │  StarRocks: 3 frontends, compute nodes that scale with load, local SSD cache │
+ │  ClickHouse ×N, scaling with load, each with a local SSD cache               │
  │  Insights API ×N behind a load balancer, seller identity from the login      │
  └──────────────────────────────────────┬───────────────────────────────────────┘
                                         ▼
@@ -104,7 +104,7 @@ Three things follow directly from these targets:
 ### Storage and catalog
 
 - **Object storage.** Cloud object storage (S3, GCS, Azure, or an on-premises S3 service with erasure coding and replication). One bucket per environment, encrypted with a managed key, public access blocked. Do not turn on object versioning for the lakehouse bucket: Iceberg already keeps snapshots, and versioning would keep every expired file as well. Lifecycle rules should only clean up incomplete multipart uploads; deleting files is `maintain_lakehouse`'s job.
-- **Polaris.** At least two instances behind a load balancer, on a managed Postgres with backups. Configure the catalog's storage with a role that Polaris assumes to issue credentials scoped to one table's location, instead of the admin keys used on the laptop. Keep the service accounts (`svc_engine` read and write, `svc_reader` and `svc_serving` read only, `internal_mcp_writer` for the views in `internal_mcp`) and add one per new consumer; rotate their secrets (the laptop sets `credentialRotationRequired: false`).
+- **Polaris.** At least two instances behind a load balancer, on a managed Postgres with backups. Configure the catalog's storage with a role that Polaris assumes to issue credentials scoped to one table's location, instead of the admin keys used on the laptop. Keep the service accounts (`svc_engine` read and write, `svc_reader` and `svc_serving` read only) and add one per new consumer; rotate their secrets (the laptop sets `credentialRotationRequired: false`).
 
 ### Batch engine
 
@@ -127,8 +127,8 @@ Three things follow directly from these targets:
 
 ### Serving engine
 
-- **StarRocks as a cluster**, on its own machines: three frontends (one leader, two followers) for metadata and planning, and compute nodes, which hold no data and suit a lakehouse that StarRocks only reads. Compute nodes can be added for a sale day and removed afterwards. Give them local SSD for StarRocks's data cache, so that repeated questions about busy shops are answered without a trip to object storage.
-- **Keep internal queries off the dashboard's capacity.** If analysts also query StarRocks, give the dashboard its own resource group with guaranteed CPU and a query queue, and the analysts another, with limits.
+- **Several ClickHouse servers**, on their own machines, behind a load balancer. They hold no data, so each one can answer any question alone, and servers can be added for a sale day and removed afterwards. Give each a local SSD and turn on ClickHouse's filesystem cache, so that repeated questions about busy shops are answered without a trip to object storage. Each server needs the same databases, users and views: run `clickhouse/setup.sh` and the text-to-sql agent's dbt project against every one, or keep users and views in ClickHouse Keeper.
+- **Keep internal queries off the dashboard's capacity.** If analysts or the text-to-sql agent also query ClickHouse, give them servers of their own, or limit them with a workload and a settings profile of their own.
 - **Keep the laptop's two settings**: background statistics collection off, because every hourly rebuild would trigger new collection, and the per-query metrics report to Polaris off (`iceberg.catalog.rest-metrics-reporting-enabled = false`), which cost a third of the throughput on the laptop.
 - **Measure before sizing.** `make loadtest` runs the dashboard's real questions with weighted shops and reports throughput and percentiles. Run it against staging at full size, with the pipelines running, and size compute nodes from that, with room for a double-day peak.
 
@@ -146,14 +146,14 @@ Three things follow directly from these targets:
 
 ## Security and privacy
 
-- **Network.** Only the API and the seller-centre front end face the internet. Everything else is reachable only inside the platform's network, with network policies between services. TLS on every connection, including to Postgres, Kafka, Polaris, Kyuubi and StarRocks.
-- **Secrets** live in a secrets manager and are injected at run time. Nothing in images or in the repository. Rotate the Polaris service accounts, the database users and the StarRocks users on a schedule.
-- **Least privilege** is already the pattern and should stay so: batch ingestion reads with a read-only user, CDC with a replication user, StarRocks through a catalog account limited to four namespaces and an application user that can only read.
+- **Network.** Only the API and the seller-centre front end face the internet. Everything else is reachable only inside the platform's network, with network policies between services. TLS on every connection, including to Postgres, Kafka, Polaris, Kyuubi and ClickHouse.
+- **Secrets** live in a secrets manager and are injected at run time. Nothing in images or in the repository. Rotate the Polaris service accounts, the database users and the ClickHouse users on a schedule.
+- **Least privilege** is already the pattern and should stay so: batch ingestion reads with a read-only user, CDC with a replication user, ClickHouse through a catalog account limited to three namespaces, with a user per application that can only read its own part.
 - **Personal data.** Users' email, name and phone, and delivery addresses, are personal data and are described as such in the source schema. They are copied to bronze and silver, and to `dim_users` and `dim_buyers` in gold. The serving tables hold none. Before go-live:
   - mask or restrict those columns for everyone who does not need them (Ranger);
   - write down what happens on a deletion request under each market's data protection law (for example Indonesia's PDP Law, Thailand's PDPA, Singapore's and Malaysia's PDPA, the Philippines' Data Privacy Act, and Vietnam's personal data protection rules): the row has to go from silver and gold, from bronze, whose CDC tables hold every past version of it, and from Kafka's retained topics, and the old snapshots and files that still hold it must expire;
   - decide where the data may be stored, since some of these laws restrict moving personal data out of the country.
-- **Audit.** Keep who queried what (Kyuubi and StarRocks query logs, Ranger's audit once built) for as long as the company's policy requires.
+- **Audit.** Keep who queried what (Kyuubi's and ClickHouse's query logs, Ranger's audit once built) for as long as the company's policy requires.
 
 ## Data quality and observability
 
@@ -161,7 +161,7 @@ Three things follow directly from these targets:
 - **Freshness**: alert when `serving.shop_overview.refreshed_at` is more than two hours old, when the newest `ordered_at` in silver is more than 30 minutes behind the source, and when the CDC lag in Kafka grows run after run.
 - **Reconciliation**: `marts.finance_settlement_reconciliation` already checks settlements against completed orders and wallet income. Add a daily count of orders, payments and settlements in the source against silver and gold for the previous day, by market, as the README's 5% check did by hand.
 - **Generated-data checks**: [postgres/prod/checks.sql](postgres/prod/checks.sql) checks the generated marketplace. Most of its rules (order totals, the escrow formula, ledgers that add up) hold for the real one too; run them against the replica as a nightly control, and investigate any that fail rather than expecting none.
-- **Metrics and logs** for each component in one place: Postgres slot state and lag, Kafka and Connect lag, Spark job and executor memory, Airflow run durations, Polaris request errors, StarRocks query latency and queue length, the API's latency per question and error rate. Logs centralised and searchable by run and request.
+- **Metrics and logs** for each component in one place: Postgres slot state and lag, Kafka and Connect lag, Spark job and executor memory, Airflow run durations, Polaris request errors, ClickHouse query latency and queries running at once, the API's latency per question and error rate. Logs centralised and searchable by run and request.
 - **Memory.** On the laptop, two kernel out-of-memory kills were found only by reading the kernel log. In production every service has memory requests and limits that sum to what its node has, and a killed container raises an alert.
 
 ## Reliability
@@ -172,12 +172,12 @@ Three things follow directly from these targets:
 | Airflow's metadata | The same | Restore, or recreate: DAG history is useful, not essential |
 | The lakehouse files | Replicate the bucket to a second region or site. Iceberg snapshots are not backups: they live in the same bucket | Point Polaris at the replica |
 | Kafka | Not backed up. Its retention is the buffer | Replay from the source with a CDC snapshot (`make cdc-snapshot`) if the topics are lost |
-| StarRocks | Nothing to back up: it stores no data. Its users and catalog are recreated by `starrocks-setup` | Redeploy |
+| ClickHouse | Nothing of the lakehouse to back up. If the text-to-sql agent's traces matter, back up the database `langfuse`. Its users and catalog are recreated by `clickhouse-setup`, its views by the text-to-sql agent's dbt project | Redeploy |
 | Silver, gold, marts, serving | Rebuildable from bronze and silver | `build_silver.py --full-refresh`, `dbt build --full-refresh` |
 
 Agree on how much data may be lost (RPO) and how long the dashboard may be down (RTO), then rehearse a restore of the catalog and a full rebuild from bronze in staging before go-live, and once a quarter after.
 
-Keep runbooks for: CDC slot lost, a failed serving build, StarRocks unavailable (the API answers 503 and the seller centre shows a notice), a bad dbt change in production (roll back the image; the previous serving tables are one Iceberg snapshot back for a day).
+Keep runbooks for: CDC slot lost, a failed serving build, ClickHouse unavailable (the API answers 503 and the seller centre shows a notice), a bad dbt change in production (roll back the image; the previous serving tables are one Iceberg snapshot back for a day).
 
 ## Environments and delivery
 
@@ -197,7 +197,7 @@ Keep runbooks for: CDC slot lost, a failed serving build, StarRocks unavailable 
 Sizes depend on the real marketplace's volume and on the targets agreed above, so this is only how to start:
 
 - **Spark**: the first full load took about 50 minutes on one 1 GB executor and the first full dbt build 36 minutes. With executors that scale, the hourly run should be bounded by the incremental facts, not by the machine. Measure in staging at production volume.
-- **StarRocks**: on the laptop, one all-in-one container capped at 3 GB answered about 360 dashboard questions a second, with a median of 60 ms and a 95th percentile of 130 ms, at 25 sellers asking at once. Each dashboard opening asks nine questions. Start staging with three frontends and three compute nodes of 8 cores and 32 GB with local SSD, load-test at the expected peak, and add compute nodes until the 95th percentile meets the target with room to spare.
+- **ClickHouse**: on the laptop, held to two cores, it answered about 115 dashboard questions a second at 10 sellers asking at once, with a median of 88 ms and a 95th percentile of 160 ms. Each dashboard opening asks nine questions. Start staging with three servers of 8 cores and 32 GB with local SSD, load-test at the expected peak, and add servers until the 95th percentile meets the target with room to spare.
 - **Postgres replica, Kafka, Polaris**: small next to the above; size them for availability first.
 - **Storage**: not measured for the marketplace. For the earlier shop, a 15-million-row source made a lakehouse of 0.9 GB after the first load and 1.5 GB two hours later. Growth comes from bronze, which is append-only, and from snapshots until they expire.
 
@@ -210,7 +210,7 @@ Sizes depend on the real marketplace's volume and on the targets agreed above, s
 | 3 | Object storage, Polaris with an assumed role, its Postgres | Spark in staging reads and writes through Polaris with scoped credentials |
 | 4 | Spark on Kubernetes, Kyuubi with authentication, Airflow | The current pipelines run unchanged in staging on the generated data at full size |
 | 5 | Gold every hour (`GOLD_EVERY`), with the incremental tables at production volume | The hourly `transform_gold` stays under 15 minutes at full size |
-| 6 | StarRocks cluster, the API with identity from the login, caching | The load test meets the dashboard's targets in staging with the pipelines running |
+| 6 | ClickHouse servers, the API with identity from the login, caching | The load test meets the dashboard's targets in staging with the pipelines running |
 | 7 | Metrics, logs, alerts, runbooks | Every alert in this document fires in a staging drill |
 | 8 | Ingestion from the real database: replica, publication, slot, initial load | Silver matches the source for every table, by count and by checksum on a sample |
 | 9 | Ranger, personal-data handling | Rules in place, a deletion request rehearsed end to end |
@@ -233,8 +233,8 @@ Sizes depend on the real marketplace's volume and on the targets agreed above, s
 | Question | Options | Suggestion |
 |---|---|---|
 | Where it runs | A cloud provider, or the company's own data centres | Wherever the marketplace's database already is: CDC and batch reads should not cross a wide network |
-| Kubernetes or managed services | Run Spark, Kafka, Airflow and StarRocks on Kubernetes; or use managed Kafka, managed Airflow, managed Spark, and a managed StarRocks offering | Managed where the team is small. The design depends on Iceberg and Polaris, not on who runs the engines |
+| Kubernetes or managed services | Run Spark, Kafka, Airflow and ClickHouse on Kubernetes; or use managed Kafka, managed Airflow, managed Spark and managed ClickHouse | Managed where the team is small. The design depends on Iceberg and Polaris, not on who runs the engines |
 | Catalog | Polaris as here, or a managed Iceberg REST catalog | Polaris, unless a managed catalog vends scoped credentials and both engines support it |
-| Serving engine | StarRocks as here | Keep it: it reads Polaris directly with vended credentials, and the laptop measurements and the API are built around it |
+| Serving engine | ClickHouse as here | Keep it: it reads Polaris directly with vended credentials, and the API, the views and the metrics of the text-to-sql agent are built around it |
 | How sellers log in | The marketplace's existing session, or a token issued to this app | The existing session, verified by the API; one login for the seller centre |
 | Targets | The figures in [What production has to deliver](#what-production-has-to-deliver) | Agree them with the seller-centre team before sizing anything |

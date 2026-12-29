@@ -1,0 +1,33 @@
+<!-- Server settings that differ from ClickHouse's own. Mounted into config.d, so the rest stays as it is. -->
+<clickhouse>
+    <!-- The server shares a laptop. This is a share of the container's memory limit, not of the machine's. -->
+    <max_server_memory_usage_to_ram_ratio>0.8</max_server_memory_usage_to_ram_ratio>
+    <!-- Decoded and compressed file parts, and the files' footers. The defaults are made for large servers. -->
+    <mark_cache_size>67108864</mark_cache_size>
+    <uncompressed_cache_size>0</uncompressed_cache_size>
+    <parquet_metadata_cache_size>268435456</parquet_metadata_cache_size>
+    <iceberg_metadata_files_cache_size>268435456</iceberg_metadata_files_cache_size>
+
+    <!-- What the server writes about itself. Only the log of queries is kept, for a week: the others
+         are written every few seconds and merged in the background, which costs CPU when nobody asks anything. -->
+    <query_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </query_log>
+    <asynchronous_metric_log remove="1"/>
+    <metric_log remove="1"/>
+    <latency_log remove="1"/>
+    <query_metric_log remove="1"/>
+    <query_thread_log remove="1"/>
+    <query_views_log remove="1"/>
+    <part_log remove="1"/>
+    <text_log remove="1"/>
+    <trace_log remove="1"/>
+    <processors_profile_log remove="1"/>
+    <opentelemetry_span_log remove="1"/>
+    <asynchronous_insert_log remove="1"/>
+    <session_log remove="1"/>
+    <logger>
+        <level>warning</level>
+        <console>true</console>
+    </logger>
+</clickhouse>

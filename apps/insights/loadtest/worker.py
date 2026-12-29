@@ -18,11 +18,10 @@ from datetime import date
 from multiprocessing.connection import Connection
 
 import aiohttp
-import asyncmy
 import uvloop
 
 from app.config import Settings
-from app.engine import connection_options
+from app.engine import connect
 from app.queries import Queries
 from loadtest.page import QUESTIONS
 
@@ -59,24 +58,23 @@ class SqlUser:
     """Sends the dashboard's statements straight to the engine."""
 
     def __init__(self, spec: WorkerSpec):
-        self._options = connection_options(spec.settings)
+        self._settings = spec.settings
         self._queries = Queries(spec.settings.tables)
-        self._connection = None
-        self._cursor = None
+        self._client = None
 
     async def open(self) -> None:
-        self._connection = await asyncmy.connect(**self._options)
-        self._cursor = self._connection.cursor()
+        # Connecting asks the engine a few questions, so the connection exists
+        # before anything is timed.
+        self._client = await connect(self._settings, 1)
 
     async def ask(self, question, shop: int, as_of: date) -> float | None:
         statement = question.statement(self._queries, shop, as_of)
-        await self._cursor.execute(statement.sql, statement.params)
-        await self._cursor.fetchall()
+        await self._client.query(statement.sql, statement.params)
         return None
 
     async def close(self) -> None:
-        if self._connection is not None:
-            self._connection.close()
+        if self._client is not None:
+            await self._client.close()
 
 
 class HttpUser:

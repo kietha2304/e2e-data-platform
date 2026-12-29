@@ -5,7 +5,7 @@ dashboard, the API behind it, and a load test that measures how many queries
 per second the stack sustains and at what latency.
 
 The API reads the serving tables (`lakehouse.serving`, built by dbt) through
-StarRocks over the MySQL protocol. The browser never talks to the engine.
+ClickHouse over HTTP. The browser never talks to the engine.
 
 ```
 internal/            the internal page and its API, see below
@@ -25,7 +25,7 @@ dev/                 the stand-in tables for development
 ## The internal page
 
 For the marketplace's own teams, at `/internal/` of the same service. It reads
-`lakehouse.marts` with a StarRocks user of its own.
+`lakehouse.marts` with a ClickHouse user of its own.
 
 ```
 internal/cards.py    one card, one mart, one fixed statement
@@ -47,18 +47,16 @@ seller centre the shop would come from the session, not from the address.
 
 | Variable | Default | |
 |---|---|---|
-| `INSIGHTS_ENGINE_HOST` | `starrocks` | the engine's host |
-| `INSIGHTS_ENGINE_PORT` | `9030` | its MySQL-protocol port |
-| `INSIGHTS_ENGINE_USER` | `insights_external` | a read-only user (`STARROCKS_EXTERNAL_USER`) |
-| `INSIGHTS_ENGINE_PASSWORD` | empty | its password (`STARROCKS_EXTERNAL_PASSWORD`) |
+| `INSIGHTS_ENGINE_HOST` | `clickhouse` | the engine's host |
+| `INSIGHTS_ENGINE_PORT` | `8123` | its HTTP port |
+| `INSIGHTS_ENGINE_USER` | `insights_external` | a read-only user (`CLICKHOUSE_EXTERNAL_USER`) |
+| `INSIGHTS_ENGINE_PASSWORD` | empty | its password (`CLICKHOUSE_EXTERNAL_PASSWORD`) |
 | `INSIGHTS_TABLES` | `lakehouse.serving` | where the tables are: `catalog.namespace`, or a database |
 | `INSIGHTS_POOL_SIZE` | `10` | most connections to the engine, per worker process |
 | `INSIGHTS_QUERY_TIMEOUT_SECONDS` | `15` | the engine gives up on a query after this |
-| `INSIGHTS_PLANNING_TIMEOUT_SECONDS` | `3` | and on planning one after this |
-| `INSIGHTS_INTERNAL_ENGINE_USER`, `…_ENGINE_PASSWORD` | `insights_internal`, empty | the internal page's user (`STARROCKS_INTERNAL_USER`) |
+| `INSIGHTS_INTERNAL_ENGINE_USER`, `…_ENGINE_PASSWORD` | `insights_internal`, empty | the internal page's user (`CLICKHOUSE_INTERNAL_USER`) |
 | `INSIGHTS_INTERNAL_TABLES` | `lakehouse.marts` | where its tables are |
 | `INSIGHTS_INTERNAL_POOL_SIZE` | `3` | its most connections, per worker process |
-| `INSIGHTS_INTERNAL_PLANNING_TIMEOUT_SECONDS` | `10` | its limit on planning a query |
 | `WEB_CONCURRENCY` | `1` | worker processes (read by uvicorn itself) |
 
 The API listens on port 8000. `GET /healthz` answers 200 when the engine
@@ -123,19 +121,19 @@ the API's first question about a shop costs one extra small statement.
 
 ```
 set -a; . ./.env; set +a
-export INSIGHTS_ENGINE_USER="$STARROCKS_EXTERNAL_USER" INSIGHTS_ENGINE_PASSWORD="$STARROCKS_EXTERNAL_PASSWORD"
+export INSIGHTS_ENGINE_USER="$CLICKHOUSE_EXTERNAL_USER" INSIGHTS_ENGINE_PASSWORD="$CLICKHOUSE_EXTERNAL_PASSWORD"
 mkdir -p apps/insights/loadtest/results
 
 # sql: straight to the engine
 docker run --rm --network edp_default \
-  -e INSIGHTS_ENGINE_HOST=starrocks -e INSIGHTS_ENGINE_USER -e INSIGHTS_ENGINE_PASSWORD \
+  -e INSIGHTS_ENGINE_HOST=clickhouse -e INSIGHTS_ENGINE_USER -e INSIGHTS_ENGINE_PASSWORD \
   -e INSIGHTS_TABLES=lakehouse.serving \
   -v "$PWD/apps/insights/loadtest/results:/results" \
   edp/insights python -m loadtest --mode sql --output /results/sql.json
 
 # http: through the API (here a service called insights)
 docker run --rm --network edp_default \
-  -e INSIGHTS_ENGINE_HOST=starrocks -e INSIGHTS_ENGINE_USER -e INSIGHTS_ENGINE_PASSWORD \
+  -e INSIGHTS_ENGINE_HOST=clickhouse -e INSIGHTS_ENGINE_USER -e INSIGHTS_ENGINE_PASSWORD \
   -e INSIGHTS_TABLES=lakehouse.serving \
   -v "$PWD/apps/insights/loadtest/results:/results" \
   edp/insights python -m loadtest --mode http --api-url http://insights:8000 --output /results/http.json
@@ -168,16 +166,16 @@ the same cores, so the numbers describe that laptop.
 
 ## Development stand-in
 
-`dev/create_stand_in.py` creates the database `insights_dev` in StarRocks's
-own catalog, with the contract's tables and generated data (600 shops in six
+`dev/create_stand_in.py` creates the database `insights_dev` in ClickHouse
+itself, with the contract's tables and generated data (600 shops in six
 markets, 120 days, 4,000 buyers), and lets the app's user read it. The three
 western markets are one day behind the others, as they are for an hour a
 day, so "today" differs by market. It takes
 about three minutes and replaces what is there.
 
 ```
-docker run --rm --network edp_default -e INSIGHTS_ENGINE_HOST=starrocks \
-  -e STARROCKS_ROOT_PASSWORD -e STARROCKS_EXTERNAL_USER \
+docker run --rm --network edp_default -e INSIGHTS_ENGINE_HOST=clickhouse \
+  -e CLICKHOUSE_ADMIN_PASSWORD -e CLICKHOUSE_EXTERNAL_USER \
   edp/insights python -m dev.create_stand_in
 ```
 

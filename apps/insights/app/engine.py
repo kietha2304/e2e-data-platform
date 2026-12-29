@@ -1,5 +1,5 @@
-"""The API's connection to the engine: a pool of MySQL-protocol connections
-and a query function that times what it runs."""
+"""The API's connection to the engine, ClickHouse over HTTP, and a query
+function that times what it runs."""
 
 import asyncio
 import logging
@@ -7,19 +7,14 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-import asyncmy
-from asyncmy.cursors import DictCursor
-from asyncmy.errors import Error as DriverError
+import clickhouse_connect
+from clickhouse_connect.driver.asyncclient import AsyncClient
+from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from app.config import Settings
 from app.queries import Statement
 
 logger = logging.getLogger("insights.engine")
-
-# A connection that has sat unused for this long is replaced rather than
-# reused, so the pool does not hold on to connections the engine or a
-# firewall has already dropped.
-_RECYCLE_SECONDS = 1800
 
 
 @dataclass
@@ -38,44 +33,46 @@ class EngineUnavailable(Exception):
     """The engine could not be reached or did not answer the query."""
 
 
-def connection_options(settings: Settings) -> dict:
-    """How every connection to the engine is opened. The load test's sql mode
-    uses the same options, so it talks to the engine as the API does."""
-    return {
-        "host": settings.engine_host,
-        "port": settings.engine_port,
-        "user": settings.engine_user,
-        "password": settings.engine_password,
-        "autocommit": True,
-        "connect_timeout": 5,
-        # Planning has a limit of its own (three seconds unless set): it reads
-        # the table's metadata, which is slow when a pipeline keeps the machine busy.
-        "init_command": f"SET query_timeout = {settings.query_timeout_seconds}, "
-                        f"new_planner_optimize_timeout = {settings.planning_timeout_seconds * 1000}",
-        # The engine gives up on a query first and says so; the read timeout
-        # is for an engine that has stopped answering at all.
-        "read_timeout": settings.query_timeout_seconds + 5,
-    }
+async def connect(settings: Settings, connections: int) -> AsyncClient:
+    """A client that keeps up to `connections` connections open. The load test's
+    sql mode opens its own here, so it talks to the engine as the API does."""
+    return await clickhouse_connect.get_async_client(
+        host=settings.engine_host,
+        port=settings.engine_port,
+        username=settings.engine_user,
+        password=settings.engine_password,
+        connector_limit=connections,
+        connector_limit_per_host=connections,
+        connect_timeout=5,
+        # The engine gives up on a query first and says so; this is for an
+        # engine that has stopped answering at all.
+        send_receive_timeout=settings.query_timeout_seconds + 5,
+        settings={"max_execution_time": settings.query_timeout_seconds},
+        # Queries that run at the same time cannot share a session.
+        autogenerate_session_id=False,
+        # The answers are small and the engine is near.
+        compress=False,
+    )
 
 
 class Engine:
     def __init__(self, settings: Settings):
         self._settings = settings
-        self._pool = None
+        self._client: AsyncClient | None = None
+        self._connecting = asyncio.Lock()
+        self._free = asyncio.Semaphore(settings.pool_size)
 
-    async def start(self) -> None:
-        self._pool = await asyncmy.create_pool(
-            # No connection is opened here: the API starts even while the
-            # engine is still starting, and /healthz says when it can be reached.
-            minsize=0,
-            maxsize=self._settings.pool_size,
-            pool_recycle=_RECYCLE_SECONDS,
-            **connection_options(self._settings),
-        )
+    async def _connected(self) -> AsyncClient:
+        # Not at start-up but with the first query: the API starts even while
+        # the engine is still starting, and /healthz says when it can be reached.
+        async with self._connecting:
+            if self._client is None:
+                self._client = await connect(self._settings, self._settings.pool_size)
+            return self._client
 
     async def stop(self) -> None:
-        self._pool.close()
-        await self._pool.wait_closed()
+        if self._client is not None:
+            await self._client.close()
 
     async def fetch(self, statement: Statement) -> list[dict]:
         """Runs one statement and returns its rows.
@@ -84,28 +81,16 @@ class Engine:
         whole result. Waiting for a free connection is not in it; that wait
         shows up in the request's total time instead.
         """
-        try:
-            connection = await self._pool.acquire()
-        except (DriverError, OSError, asyncio.TimeoutError) as error:
-            raise EngineUnavailable("could not connect to the engine") from error
-        reusable = False
-        try:
-            started = time.perf_counter()
-            async with connection.cursor(DictCursor) as cursor:
-                await cursor.execute(statement.sql, statement.params)
-                rows = await cursor.fetchall()
-            elapsed = time.perf_counter() - started
-            reusable = True
-        except (DriverError, OSError, asyncio.TimeoutError) as error:
-            logger.exception("query failed")
-            raise EngineUnavailable("the engine did not answer the query") from error
-        finally:
-            # After any failure, a cancelled request included, the connection
-            # may still have a half-read answer on it. It is closed, not put
-            # back, so the next request cannot read that answer as its own.
-            if not reusable:
-                connection.close()
-            self._pool.release(connection)
+        async with self._free:
+            try:
+                client = self._client or await self._connected()
+                started = time.perf_counter()
+                result = await client.query(statement.sql, statement.params)
+                rows = list(result.named_results())
+                elapsed = time.perf_counter() - started
+            except (ClickHouseError, OSError, asyncio.TimeoutError) as error:
+                logger.exception("query failed")
+                raise EngineUnavailable("the engine did not answer the query") from error
 
         timing = request_timing.get()
         if timing is not None:

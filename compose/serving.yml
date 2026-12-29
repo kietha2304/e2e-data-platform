@@ -1,7 +1,7 @@
-# Serving: StarRocks, the SQL engine for applications, and the insights app
+# Serving: ClickHouse, the SQL engine for applications, and the insights app
 # that uses it.
-# Optional group "starrocks". It is a second way in to the lakehouse, next to
-# the SQL endpoint (Kyuubi): the endpoint is for people and for dbt, StarRocks
+# Optional group "clickhouse". It is a second way in to the lakehouse, next to
+# the SQL endpoint (Kyuubi): the endpoint is for people and for dbt, ClickHouse
 # is for many short queries from an application. It stores no data of its own:
 # it reads the Iceberg tables through the Polaris catalog.
 
@@ -12,95 +12,101 @@ x-logging: &logging
     max-file: "3"
 
 services:
-  starrocks:
-    image: starrocks/allin1-ubuntu:${STARROCKS_VERSION:-4.1.8}
-    profiles: [starrocks]
-    hostname: starrocks
+  clickhouse:
+    image: clickhouse/clickhouse-server:${CLICKHOUSE_VERSION:-26.12.11.7}
+    profiles: [clickhouse]
+    hostname: clickhouse
     restart: unless-stopped
     depends_on:
       polaris-setup:
         condition: service_completed_successfully
     environment:
-      # Sizes of the two processes, and the root password. starrocks/start.sh
-      # explains each.
-      FE_HEAP_MB: ${STARROCKS_FE_HEAP_MB:-1536}
-      BE_MEM_LIMIT: ${STARROCKS_BE_MEM_LIMIT:-1536M}
-      ROOT_PASSWORD: ${STARROCKS_ROOT_PASSWORD:-}
-      MALLOC_ARENA_MAX: "2"
-    command: ["bash", "/start.sh"]
+      # The administrator, for clickhouse-setup. Applications log in as the users it creates.
+      CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:-admin}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:-}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     ports:
-      # SQL over the MySQL protocol: any MySQL client or driver connects here.
-      - "${HOST_BIND}:${STARROCKS_SQL_PORT:-9030}:9030"
+      # SQL over HTTP, which ClickHouse's drivers and SQL clients use.
+      - "${HOST_BIND}:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
     volumes:
-      # StarRocks's own state: its users and the catalog definition. No
-      # lakehouse data lives here.
-      - starrocks-meta:/data/deploy/starrocks/fe/meta
-      - starrocks-storage:/data/deploy/starrocks/be/storage
-      - ../starrocks/start.sh:/start.sh:ro
+      # ClickHouse's own state: its users, the catalog definition and the views in
+      # internal_mcp. No lakehouse data lives here.
+      - clickhouse-data:/var/lib/clickhouse
+      - ../clickhouse/server.xml:/etc/clickhouse-server/config.d/server.xml:ro
     healthcheck:
-      test: ["CMD", "/data/deploy/health_check.sh"]
+      # The image has no shell or curl. The client logs in with the two settings above.
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
       interval: 10s
-      timeout: 10s
-      retries: 30
-      start_period: 60s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    ulimits:
+      nofile: 262144
     logging: *logging
-    mem_limit: ${STARROCKS_MEM_LIMIT:-4g}
+    mem_limit: ${CLICKHOUSE_MEM_LIMIT:-3g}
     # Leaves the other cores to Spark while dashboards are busy.
-    cpus: ${STARROCKS_CPUS:-2}
+    cpus: ${CLICKHOUSE_CPUS:-2}
 
-  # One-shot: sets the root password on a new install, defines the external
-  # catalog "lakehouse" and creates the read-only users applications log in as.
-  starrocks-setup:
-    image: starrocks/allin1-ubuntu:${STARROCKS_VERSION:-4.1.8}
-    profiles: [starrocks]
+  # One-shot: defines the database "lakehouse" on the Polaris catalog, and the users that read it.
+  clickhouse-setup:
+    image: alpine/curl:8.23.0
+    profiles: [clickhouse]
     depends_on:
-      starrocks:
+      clickhouse:
         condition: service_healthy
     environment:
-      STARROCKS_HOST: starrocks
-      STARROCKS_ROOT_PASSWORD: ${STARROCKS_ROOT_PASSWORD:-}
-      STARROCKS_EXTERNAL_USER: ${STARROCKS_EXTERNAL_USER:-insights_external}
-      STARROCKS_EXTERNAL_PASSWORD: ${STARROCKS_EXTERNAL_PASSWORD:-}
-      STARROCKS_INTERNAL_USER: ${STARROCKS_INTERNAL_USER:-insights_internal}
-      STARROCKS_INTERNAL_PASSWORD: ${STARROCKS_INTERNAL_PASSWORD:-}
-      STARROCKS_MCP_READER_USER: ${STARROCKS_MCP_READER_USER:-internal_mcp_reader}
-      STARROCKS_MCP_READER_PASSWORD: ${STARROCKS_MCP_READER_PASSWORD:-}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_ADMIN_USER: ${CLICKHOUSE_ADMIN_USER:-admin}
+      CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:-}
+      CLICKHOUSE_EXTERNAL_USER: ${CLICKHOUSE_EXTERNAL_USER:-insights_external}
+      CLICKHOUSE_EXTERNAL_PASSWORD: ${CLICKHOUSE_EXTERNAL_PASSWORD:-}
+      CLICKHOUSE_INTERNAL_USER: ${CLICKHOUSE_INTERNAL_USER:-insights_internal}
+      CLICKHOUSE_INTERNAL_PASSWORD: ${CLICKHOUSE_INTERNAL_PASSWORD:-}
+      CLICKHOUSE_MCP_READER_USER: ${CLICKHOUSE_MCP_READER_USER:-internal_mcp_reader}
+      CLICKHOUSE_MCP_READER_PASSWORD: ${CLICKHOUSE_MCP_READER_PASSWORD:-}
+      CLICKHOUSE_MCP_WRITER_USER: ${CLICKHOUSE_MCP_WRITER_USER:-internal_mcp_writer}
+      CLICKHOUSE_MCP_WRITER_PASSWORD: ${CLICKHOUSE_MCP_WRITER_PASSWORD:-}
+      # The most memory one query may use, in bytes.
+      CLICKHOUSE_QUERY_MEMORY: ${CLICKHOUSE_QUERY_MEMORY:-1500000000}
       POLARIS_URL: http://polaris:8181
       POLARIS_CATALOG: ${POLARIS_CATALOG}
       POLARIS_SERVING_CLIENT_ID: ${POLARIS_SERVING_CLIENT_ID:-}
       POLARIS_SERVING_CLIENT_SECRET: ${POLARIS_SERVING_CLIENT_SECRET:-}
       S3_ENDPOINT: http://rustfs:9000
       S3_REGION: ${S3_REGION}
+      LAKEHOUSE_BUCKET: ${LAKEHOUSE_BUCKET}
     volumes:
-      - ../starrocks/setup.sh:/setup.sh:ro
-    entrypoint: ["/bin/bash", "/setup.sh"]
+      - ../clickhouse/setup.sh:/setup.sh:ro
+    entrypoint: ["/bin/sh", "/setup.sh"]
     logging: *logging
 
   # The insights app: the pages for sellers, buyers and the marketplace's own
-  # teams, and the APIs behind them. It asks StarRocks a fixed set of questions
+  # teams, and the APIs behind them. It asks ClickHouse a fixed set of questions
   # and is the only thing a browser talks to. The image also holds the load test
   # (make loadtest).
   insights:
     image: edp/insights:latest
     build:
       context: ../apps/insights
-    profiles: [starrocks]
+    profiles: [clickhouse]
     hostname: insights
     restart: unless-stopped
     depends_on:
-      starrocks-setup:
+      clickhouse-setup:
         condition: service_completed_successfully
     environment:
-      INSIGHTS_ENGINE_HOST: starrocks
-      INSIGHTS_ENGINE_PORT: "9030"
-      INSIGHTS_ENGINE_USER: ${STARROCKS_EXTERNAL_USER:-insights_external}
-      INSIGHTS_ENGINE_PASSWORD: ${STARROCKS_EXTERNAL_PASSWORD:-}
+      INSIGHTS_ENGINE_HOST: clickhouse
+      INSIGHTS_ENGINE_PORT: "8123"
+      INSIGHTS_ENGINE_USER: ${CLICKHOUSE_EXTERNAL_USER:-insights_external}
+      INSIGHTS_ENGINE_PASSWORD: ${CLICKHOUSE_EXTERNAL_PASSWORD:-}
       INSIGHTS_TABLES: lakehouse.serving
-      INSIGHTS_POOL_SIZE: "20"
+      # Questions at once, per worker process. ClickHouse answers the most a second with about ten
+      # at a time on its two CPUs; further ones wait in the app, which is faster than in the engine.
+      INSIGHTS_POOL_SIZE: "5"
       # The internal page (/internal/) logs in as a user of its own, the only
       # one of the two that may read the marts.
-      INSIGHTS_INTERNAL_ENGINE_USER: ${STARROCKS_INTERNAL_USER:-insights_internal}
-      INSIGHTS_INTERNAL_ENGINE_PASSWORD: ${STARROCKS_INTERNAL_PASSWORD:-}
+      INSIGHTS_INTERNAL_ENGINE_USER: ${CLICKHOUSE_INTERNAL_USER:-insights_internal}
+      INSIGHTS_INTERNAL_ENGINE_PASSWORD: ${CLICKHOUSE_INTERNAL_PASSWORD:-}
       INSIGHTS_INTERNAL_TABLES: lakehouse.marts
       WEB_CONCURRENCY: "2"
     ports:
@@ -115,5 +121,4 @@ services:
     mem_limit: 512m
 
 volumes:
-  starrocks-meta:
-  starrocks-storage:
+  clickhouse-data:

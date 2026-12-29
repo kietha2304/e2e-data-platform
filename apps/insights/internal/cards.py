@@ -12,6 +12,8 @@ Rules the statements keep:
   (`..._weighted`), so that the page can divide by the volume.
 - Different buyers and shops are added up over markets, never over days or
   months: an account belongs to one market, but the same buyer comes back.
+- A sum with the same name as the mart's column is repeated in ORDER BY, because
+  the name alone means the column there.
 - "Sales" is the value of the goods on confirmed orders without those that
   were cancelled, in US dollars, on every card.
 
@@ -24,6 +26,8 @@ Values a statement can use:
 """
 
 from typing import NamedTuple
+
+from app.queries import table
 
 
 class Card(NamedTuple):
@@ -102,7 +106,7 @@ SUM(unique_visitors) AS visitors, SUM(add_to_carts) AS add_to_carts, SUM(orders)
 FROM {mart}
 WHERE {in_market} AND activity_date BETWEEN %(start)s AND %(end)s
 GROUP BY level1_category_name
-ORDER BY page_views DESC"""),
+ORDER BY SUM(page_views) DESC"""),
     "categories": _card("commercial", "commercial_category_performance", """
 SELECT level1_category_name AS category, SUM(gmv_usd) AS sales, SUM(units_sold) AS units,
 SUM(return_rate * units_sold) AS returned_units, SUM(ad_attributed_share * gmv_usd) AS ad_sales
@@ -137,7 +141,7 @@ SELECT keyword, SUM(searches) AS searches, SUM(result_clicks) AS result_clicks
 FROM {mart}
 WHERE {in_market} AND week_start BETWEEN %(start)s AND %(end)s
 GROUP BY keyword
-ORDER BY searches DESC, keyword
+ORDER BY SUM(searches) DESC, keyword
 LIMIT 12"""),
     # ---------------------------------------------------------------- growth
     "sign_ups": _card("growth", "growth_users_daily", """
@@ -149,10 +153,10 @@ ORDER BY signup_date"""),
     # Only accounts that have had their 7 (or 30) days count towards the share that bought in them.
     "sign_up_sources": _card("growth", "growth_users_daily", """
 SELECT signup_source, signup_platform, SUM(sign_ups) AS sign_ups,
-SUM(CASE WHEN signup_date <= DATE_SUB(%(end)s, INTERVAL 7 DAY) THEN sign_ups ELSE 0 END) AS had_7_days,
-SUM(CASE WHEN signup_date <= DATE_SUB(%(end)s, INTERVAL 7 DAY) THEN ordered_within_7d ELSE 0 END) AS ordered_in_7_days,
-SUM(CASE WHEN signup_date <= DATE_SUB(%(end)s, INTERVAL 30 DAY) THEN sign_ups ELSE 0 END) AS had_30_days,
-SUM(CASE WHEN signup_date <= DATE_SUB(%(end)s, INTERVAL 30 DAY) THEN ordered_within_30d ELSE 0 END) AS ordered_in_30_days
+SUM(CASE WHEN signup_date <= CAST(%(end)s AS DATE) - INTERVAL 7 DAY THEN sign_ups ELSE 0 END) AS had_7_days,
+SUM(CASE WHEN signup_date <= CAST(%(end)s AS DATE) - INTERVAL 7 DAY THEN ordered_within_7d ELSE 0 END) AS ordered_in_7_days,
+SUM(CASE WHEN signup_date <= CAST(%(end)s AS DATE) - INTERVAL 30 DAY THEN sign_ups ELSE 0 END) AS had_30_days,
+SUM(CASE WHEN signup_date <= CAST(%(end)s AS DATE) - INTERVAL 30 DAY THEN ordered_within_30d ELSE 0 END) AS ordered_in_30_days
 FROM {mart}
 WHERE {in_market} AND signup_date BETWEEN %(start)s AND %(end)s
 GROUP BY signup_source, signup_platform"""),
@@ -189,7 +193,7 @@ SUM(still_active) AS still_active, SUM(abandoned_value_usd) AS abandoned_value
 FROM {mart}
 WHERE {in_market} AND {in_months}
 GROUP BY platform
-ORDER BY carts DESC"""),
+ORDER BY SUM(carts) DESC"""),
     # --------------------------------------------------------------- sellers
     "shop_standing": _card("sellers", "seller_shop_health", """
 SELECT standing, COUNT(*) AS shops, SUM(gmv_usd_90d) AS sales,
@@ -239,7 +243,7 @@ SUM(average_first_response_minutes * chats_answered) AS minutes_weighted
 FROM {mart}
 WHERE {in_market} AND {in_months}
 GROUP BY shop_type
-ORDER BY chats DESC"""),
+ORDER BY SUM(chats) DESC"""),
     "shop_cohorts": _card("sellers", "seller_cohorts", """
 WITH shops_joined AS (
 SELECT cohort_month, SUM(shops) AS shops
@@ -345,7 +349,7 @@ SUM(shipping_cost_usd) AS cost, SUM(cod_parcels) AS cod_parcels, SUM(cod_refusal
 FROM {mart}
 WHERE {in_market} AND {in_months}
 GROUP BY carrier_name
-ORDER BY parcels DESC
+ORDER BY SUM(parcels) DESC
 LIMIT 15"""),
     "returns": _card("logistics", "logistics_returns_by_reason", """
 SELECT return_reason, SUM(requests) AS requests, SUM(refunded) AS refunded, SUM(refund_usd) AS refund,
@@ -354,7 +358,7 @@ SUM(CASE WHEN average_hours_to_resolve IS NOT NULL THEN requests END) AS hours_v
 FROM {mart}
 WHERE {in_market} AND {in_months}
 GROUP BY return_reason
-ORDER BY requests DESC"""),
+ORDER BY SUM(requests) DESC"""),
     "disputes": _card("logistics", "logistics_dispute_analysis", """
 SELECT return_reason, SUM(requests) AS requests, SUM(disputed) AS disputed, SUM(disputed_refunded) AS to_buyer,
 SUM(disputed_rejected) AS to_seller, SUM(disputed_open) AS still_open,
@@ -362,7 +366,7 @@ SUM(average_hours_to_resolve_disputed * (disputed_refunded + disputed_rejected))
 FROM {mart}
 WHERE {in_market} AND {in_months}
 GROUP BY return_reason
-ORDER BY disputed DESC"""),
+ORDER BY SUM(disputed) DESC"""),
     "stock": _card("logistics", "logistics_inventory_health", """
 SELECT level1_category_name AS category, SUM(variants) AS variants, SUM(low_stock) AS low_stock,
 SUM(out_of_stock) AS out_of_stock, SUM(stock_value_usd) AS stock_value
@@ -408,7 +412,7 @@ SUM(settled_amount) AS settled_amount, SUM(difference) AS difference
 FROM {mart}
 WHERE {in_market} AND {in_months}
 GROUP BY market_code
-ORDER BY completed_orders DESC"""),
+ORDER BY SUM(completed_orders) DESC"""),
     "payouts": _card("finance", "finance_seller_payouts_monthly", """
 SELECT month_start, SUM(shops_paid) AS shops_paid, SUM(order_income_usd) AS income, SUM(withdrawals_usd) AS withdrawals,
 SUM(ad_top_ups_usd) AS ad_top_ups, SUM(penalties_usd) AS penalties, SUM(adjustments_usd) AS adjustments
@@ -429,7 +433,7 @@ SUM(paid_rate * checkouts) AS paid
 FROM {mart}
 WHERE {in_market} AND {in_months}
 GROUP BY payment_method_type
-ORDER BY checkouts DESC"""),
+ORDER BY SUM(checkouts) DESC"""),
     # `attempts` is repeated on every reason of a method and month, so it is taken once.
     "payment_failures": _card("finance", "finance_payment_failure_analysis", """
 SELECT payment_method_type, SUM(attempts) AS attempts, SUM(failed) AS failed, SUM(failed_amount) AS failed_amount,
@@ -447,7 +451,7 @@ WHERE {in_market} AND {in_months}
 GROUP BY market_code, month_start, payment_method_id, payment_method_type
 ) AS by_method
 GROUP BY payment_method_type
-ORDER BY failed DESC"""),
+ORDER BY SUM(failed) DESC"""),
     "cash_on_delivery": _card("finance", "finance_cod_performance", """
 SELECT payment_kind, SUM(orders) AS orders, SUM(gmv_usd) AS value, SUM(cancelled_orders) AS cancelled,
 SUM(parcels) AS parcels, SUM(failed_deliveries) AS failed_deliveries
@@ -473,7 +477,7 @@ SUM(CASE WHEN average_satisfaction IS NOT NULL THEN tickets END) AS satisfaction
 FROM {mart}
 WHERE {in_market} AND week_start BETWEEN %(start)s AND %(end)s
 GROUP BY ticket_category
-ORDER BY tickets DESC"""),
+ORDER BY SUM(tickets) DESC"""),
     "ratings": _card("support", "support_ratings_summary", """
 SELECT level1_category_name AS category, SUM(reviews) AS reviews, SUM(average_rating * reviews) AS rating_weighted,
 SUM(low_rating_share * reviews) AS low_ratings, SUM(seller_reply_rate * reviews) AS replied
@@ -498,20 +502,19 @@ class Statements:
     """The cards' SQL, bound to where the marts are."""
 
     def __init__(self, tables: str):
-        # tables is plain names with dots between them (app/config.py checks).
-        self._location = ".".join(f"`{name}`" for name in tables.split("."))
+        self._tables = tables
         self._cards = {key: card.sql.replace("{mart}", self._at(card.mart)) for key, card in CARDS.items()}
         self.status = _STATUS.replace("{mart}", self._at(STATUS_MART)).strip()
         self._built = {tab: self._built_sql(tab) for tab in TABS}
 
     def _at(self, mart: str) -> str:
-        return f"{self._location}.`{mart}`"
+        return table(self._tables, mart)
 
     def _built_sql(self, tab: str) -> str:
-        # Iceberg keeps a record of every write of a table; the newest is when the mart was built.
+        # _time is when a row's file was written. Every build writes the whole mart again.
         marts = dict.fromkeys(card.mart for card in CARDS.values() if card.tab == tab)
         return " UNION ALL ".join(
-            f"SELECT '{mart}' AS mart, MAX(committed_at) AS built_at FROM {self._at(mart + '$snapshots')}"
+            f"SELECT '{mart}' AS mart, MAX(_time) AS built_at FROM {self._at(mart)}"
             for mart in marts)
 
     def card(self, key: str) -> str:

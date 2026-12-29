@@ -15,13 +15,14 @@ Rules the statements keep:
   skip files and row groups by their minimum and maximum values. What "the
   last 30 days" means for a shop is worked out before the statement is
   built (see Period), from the as-of date the API keeps in memory.
-- Standard SQL only, nothing that works on StarRocks's own tables but not
-  on Iceberg tables read through an external catalog.
+- A statement works on the lakehouse's Iceberg tables and on ClickHouse's own
+  tables alike, so the development stand-in (dev/) can take their place.
 - Rates are never read from the daily rate columns. A rate over a period is
   the sum of the numerators over the sum of the denominators, so the
   statements return the sums and the API divides.
 """
 
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import NamedTuple
@@ -69,7 +70,7 @@ _SHOP_SEARCH = """
 SELECT shop_id, shop_name, market_code, shop_type, status
 FROM {t}.shop_overview
 WHERE %(text)s = ''
-OR INSTR(LOWER(shop_name), %(text)s) > 0
+OR INSTR(lowerUTF8(shop_name), %(text)s) > 0
 OR INSTR(CAST(shop_id AS VARCHAR), %(text)s) > 0
 ORDER BY CASE WHEN CAST(shop_id AS VARCHAR) = %(text)s THEN 0 ELSE 1 END, sales_30d DESC, shop_id
 LIMIT %(limit)s"""
@@ -192,16 +193,22 @@ ORDER BY spent DESC, category_name
 LIMIT %(limit)s"""
 
 
+def table(location: str, name: str) -> str:
+    """How a statement names a table. location is plain names (config.py checks), quoted
+    here so that a name that is also a keyword still works.
+
+    ClickHouse knows a table of the lakehouse by its database and one name, in
+    which the namespace is a part: lakehouse.`serving.shop_overview`."""
+    database, _, namespace = location.partition(".")
+    return f"`{database}`.`{namespace}.{name}`" if namespace else f"`{database}`.`{name}`"
+
+
 class Queries:
     """The statements, bound to where the tables are."""
 
     def __init__(self, tables: str):
-        # tables is plain names with dots between them (config.py checks),
-        # quoted here so that a name that is also a keyword still works.
-        location = ".".join(f"`{name}`" for name in tables.split("."))
-
         def at(template: str) -> str:
-            return template.format(t=location).strip()
+            return re.sub(r"\{t\}\.(\w+)", lambda found: table(tables, found[1]), template).strip()
 
         self._market_dates = at(_MARKET_DATES)
         self._shop_search = at(_SHOP_SEARCH)

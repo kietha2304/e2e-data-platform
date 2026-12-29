@@ -46,10 +46,8 @@ directory = Directory(engine, queries)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # The internal page's engine too: a mounted app's own start-up is not run.
-    await engine.start()
-    await internal_engine.start()
     yield
+    # The internal page's engine too: a mounted app's own shutdown is not run.
     await internal_engine.stop()
     await engine.stop()
 

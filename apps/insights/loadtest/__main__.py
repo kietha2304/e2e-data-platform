@@ -3,8 +3,8 @@
     python -m loadtest --mode sql  --output /results/sql.json
     python -m loadtest --mode http --api-url http://insights:8000 --output /results/http.json
 
-sql mode sends the dashboard's statements straight to the engine over the
-MySQL protocol; http mode calls the API. Both simulate users who open the
+sql mode sends the dashboard's statements straight to the engine; http mode
+calls the API. Both simulate users who open the
 dashboard of one shop after another: the page's nine questions in order, each
 sent as soon as the last is answered, then the next shop. It runs each
 concurrency level for a fixed time after a warm-up and reports, per level and
@@ -39,10 +39,9 @@ from datetime import date, datetime, timezone
 from itertools import accumulate
 from multiprocessing.connection import wait
 
-import asyncmy
-
 from app.config import Settings, load_settings
-from app.engine import connection_options
+from app.engine import connect
+from app.queries import table
 from loadtest.page import QUESTIONS
 from loadtest.worker import Schedule, WorkerSpec, run_worker
 
@@ -95,15 +94,13 @@ async def read_shops(settings: Settings) -> list[tuple[int, date, int]]:
     each shop's market), so sql mode can send what the API sends then: one
     statement per question, with literal dates.
     """
-    location = ".".join(f"`{name}`" for name in settings.tables.split("."))
-    connection = await asyncmy.connect(**connection_options(settings))
+    client = await connect(settings, 1)
     try:
-        async with connection.cursor() as cursor:
-            await cursor.execute(
-                f"SELECT shop_id, as_of_date, orders_30d FROM {location}.shop_overview ORDER BY shop_id")
-            return [(shop_id, as_of, orders or 0) for shop_id, as_of, orders in await cursor.fetchall()]
+        result = await client.query(
+            f"SELECT shop_id, as_of_date, orders_30d FROM {table(settings.tables, 'shop_overview')} ORDER BY shop_id")
+        return [(shop_id, as_of, orders or 0) for shop_id, as_of, orders in result.result_rows]
     finally:
-        connection.close()
+        await client.close()
 
 
 def percentile(sorted_values: array, fraction: float) -> float | None:

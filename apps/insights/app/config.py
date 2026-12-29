@@ -8,10 +8,9 @@ import os
 import re
 from dataclasses import dataclass, replace
 
-# Where the tables are: one to three plain names with dots between them, for
-# example lakehouse.serving (catalog and namespace) or insights_dev (a
-# database in StarRocks's own catalog).
-_LOCATION = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}")
+# Where the tables are: lakehouse.serving (the lakehouse's database in
+# ClickHouse, and a namespace in it) or insights_dev (a database of ClickHouse's own).
+_LOCATION = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?")
 
 
 @dataclass(frozen=True)
@@ -23,7 +22,6 @@ class Settings:
     tables: str
     pool_size: int
     query_timeout_seconds: int
-    planning_timeout_seconds: int
 
 
 def _location(variable: str, default: str) -> str:
@@ -45,14 +43,13 @@ def _pool_size(variable: str, default: str) -> int:
 def load_settings() -> Settings:
     """For the seller and buyer pages, and the load test."""
     return Settings(
-        engine_host=os.environ.get("INSIGHTS_ENGINE_HOST", "starrocks"),
-        engine_port=int(os.environ.get("INSIGHTS_ENGINE_PORT", "9030")),
+        engine_host=os.environ.get("INSIGHTS_ENGINE_HOST", "clickhouse"),
+        engine_port=int(os.environ.get("INSIGHTS_ENGINE_PORT", "8123")),
         engine_user=os.environ.get("INSIGHTS_ENGINE_USER", "insights_external"),
         engine_password=os.environ.get("INSIGHTS_ENGINE_PASSWORD", ""),
         tables=_location("INSIGHTS_TABLES", "lakehouse.serving"),
         pool_size=_pool_size("INSIGHTS_POOL_SIZE", "10"),
         query_timeout_seconds=int(os.environ.get("INSIGHTS_QUERY_TIMEOUT_SECONDS", "15")),
-        planning_timeout_seconds=int(os.environ.get("INSIGHTS_PLANNING_TIMEOUT_SECONDS", "3")),
     )
 
 
@@ -64,7 +61,4 @@ def load_internal_settings() -> Settings:
         engine_password=os.environ.get("INSIGHTS_INTERNAL_ENGINE_PASSWORD", ""),
         tables=_location("INSIGHTS_INTERNAL_TABLES", "lakehouse.marts"),
         pool_size=_pool_size("INSIGHTS_INTERNAL_POOL_SIZE", "3"),
-        # The marts have no cache warmed for them, so planning may take longer
-        # than the three seconds StarRocks allows by itself.
-        planning_timeout_seconds=int(os.environ.get("INSIGHTS_INTERNAL_PLANNING_TIMEOUT_SECONDS", "10")),
     )

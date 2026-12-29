@@ -1,7 +1,7 @@
 """Creates the stand-in for the serving tables, for developing the app.
 
 The real tables are Iceberg tables in lakehouse.serving, built by dbt. Until
-they exist, this script makes a native StarRocks database with the same table
+they exist, this script makes a database in ClickHouse with the same table
 names, columns and types and fills it with generated data, so the app and the
 load test have something to read. Point the app at it with
 INSIGHTS_TABLES=insights_dev.
@@ -13,12 +13,12 @@ of independent random numbers would not be.
 
 It is deterministic for a given --seed and --as-of, except refreshed_at.
 
-Run it inside the app's image (it needs only the MySQL driver):
+Run it inside the app's image (it needs only the ClickHouse driver):
 
     python -m dev.create_stand_in
 
-It logs in as root (STARROCKS_ROOT_PASSWORD) because it creates a database,
-and grants SELECT on it to the app's read-only user (STARROCKS_EXTERNAL_USER).
+It logs in as the administrator (CLICKHOUSE_ADMIN_PASSWORD) because it creates a
+database, and grants SELECT on it to the app's read-only user (CLICKHOUSE_EXTERNAL_USER).
 Running it again drops and rebuilds every table.
 """
 
@@ -32,15 +32,15 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
-import asyncmy
+import clickhouse_connect
 
 # The column lists follow the contract (serving-contract.md) to the letter.
-# TIMESTAMP is DATETIME in StarRocks; STRING, DECIMAL, INT, BIGINT and DATE
-# are the same in both.
+# TIMESTAMP is DATETIME in ClickHouse and STRING is String, in this spelling
+# only; DECIMAL, INT, BIGINT and DATE are the same in both.
 TABLES = {
     "shop_overview": (
-        "shop_id BIGINT NOT NULL, shop_name STRING, market_code STRING, currency_code STRING, shop_type STRING, "
-        "status STRING, joined_date DATE, rating_average DECIMAL(3, 2) NULL, rating_count INT, follower_count INT, "
+        "shop_id BIGINT NOT NULL, shop_name String, market_code String, currency_code String, shop_type String, "
+        "status String, joined_date DATE, rating_average DECIMAL(3, 2) NULL, rating_count INT, follower_count INT, "
         "active_products INT, wallet_balance DECIMAL(16, 2), escrow_pending_amount DECIMAL(16, 2), "
         "ad_credit_balance DECIMAL(16, 2), penalty_points_quarter INT, sales_today DECIMAL(16, 2), orders_today INT, "
         "sales_yesterday DECIMAL(16, 2), orders_yesterday INT, sales_7d DECIMAL(16, 2), orders_7d INT, "
@@ -57,7 +57,7 @@ TABLES = {
         "shop_id, order_date",
     ),
     "shop_product_daily": (
-        "shop_id BIGINT NOT NULL, product_id BIGINT NOT NULL, activity_date DATE NOT NULL, product_title STRING, "
+        "shop_id BIGINT NOT NULL, product_id BIGINT NOT NULL, activity_date DATE NOT NULL, product_title String, "
         "units_sold INT, sales_amount DECIMAL(16, 2), orders INT, page_views INT, unique_visitors INT, "
         "add_to_carts INT",
         "shop_id, product_id, activity_date",
@@ -68,7 +68,7 @@ TABLES = {
         "shop_id, traffic_date",
     ),
     "shop_ads_daily": (
-        "shop_id BIGINT NOT NULL, stat_date DATE NOT NULL, campaign_type STRING, impressions BIGINT, clicks BIGINT, "
+        "shop_id BIGINT NOT NULL, stat_date DATE NOT NULL, campaign_type String, impressions BIGINT, clicks BIGINT, "
         "spend DECIMAL(16, 2), orders INT, items_sold INT, sales_amount DECIMAL(16, 2), "
         "click_through_rate DECIMAL(8, 4) NULL, cost_per_click DECIMAL(16, 2) NULL, "
         "return_on_ad_spend DECIMAL(10, 2) NULL",
@@ -83,9 +83,9 @@ TABLES = {
         "shop_id, activity_date",
     ),
     "shop_stock_alerts": (
-        "shop_id BIGINT NOT NULL, variant_id BIGINT NOT NULL, product_id BIGINT, product_title STRING, "
-        "variant_name STRING, sku STRING, quantity_on_hand INT, reorder_point INT, units_sold_30d INT, "
-        "days_of_cover DECIMAL(8, 1) NULL, alert_level STRING",
+        "shop_id BIGINT NOT NULL, variant_id BIGINT NOT NULL, product_id BIGINT, product_title String, "
+        "variant_name String, sku String, quantity_on_hand INT, reorder_point INT, units_sold_30d INT, "
+        "days_of_cover DECIMAL(8, 1) NULL, alert_level String",
         "shop_id, variant_id",
     ),
     "shop_wallet_daily": (
@@ -95,15 +95,15 @@ TABLES = {
         "shop_id, activity_date",
     ),
     "shop_ratings": (
-        "shop_id BIGINT NOT NULL, product_id BIGINT NOT NULL, product_title STRING, rating_count INT, "
+        "shop_id BIGINT NOT NULL, product_id BIGINT NOT NULL, product_title String, rating_count INT, "
         "rating_average DECIMAL(3, 2), five_star INT, four_star INT, three_star INT, two_star INT, one_star INT, "
         "replied_count INT",
         "shop_id, product_id",
     ),
     "buyer_overview": (
-        "user_id BIGINT NOT NULL, market_code STRING, currency_code STRING, member_since DATE, orders INT, "
+        "user_id BIGINT NOT NULL, market_code String, currency_code String, member_since DATE, orders INT, "
         "completed_orders INT, total_spent DECIMAL(16, 2), total_saved DECIMAL(16, 2), coin_balance INT, "
-        "favourite_category STRING NULL, last_order_date DATE",
+        "favourite_category String NULL, last_order_date DATE",
         "user_id",
     ),
     "buyer_monthly_spend": (
@@ -112,14 +112,13 @@ TABLES = {
         "user_id, order_month",
     ),
     "buyer_category_spend": (
-        "user_id BIGINT NOT NULL, category_name STRING, orders INT, units INT, spent DECIMAL(16, 2)",
+        "user_id BIGINT NOT NULL, category_name String, orders INT, units INT, spent DECIMAL(16, 2)",
         "user_id",
     ),
 }
 
-# One INSERT carries this many rows. Each INSERT is a transaction in
-# StarRocks, so few large ones load faster than many small ones; it refuses
-# more than 10,000 rows in one statement.
+# One INSERT carries this many rows. Each INSERT writes files in ClickHouse,
+# so few large ones load faster than many small ones.
 ROWS_PER_INSERT = 5000
 
 
@@ -663,8 +662,8 @@ class Generator:
 class Loader:
     """Collects rows per table and writes them in large INSERT statements."""
 
-    def __init__(self, connection, database: str):
-        self.connection = connection
+    def __init__(self, client, database: str):
+        self.client = client
         self.database = database
         self.pending: dict[str, list[tuple]] = {table: [] for table in TABLES}
         self.row_counts = dict.fromkeys(TABLES, 0)
@@ -684,13 +683,7 @@ class Loader:
             rows = self.pending[table]
             if not rows:
                 continue
-            placeholders = ", ".join(["%s"] * len(rows[0]))
-            insert = f"INSERT INTO {self.database}.{table} VALUES ({placeholders})"
-            async with self.connection.cursor() as cursor:
-                # A large shop adds more than one statement's worth of
-                # product rows before the next drain.
-                for start in range(0, len(rows), ROWS_PER_INSERT):
-                    await cursor.executemany(insert, rows[start:start + ROWS_PER_INSERT])
+            await self.client.insert(table, rows, database=self.database)
             self.row_counts[table] += len(rows)
             self.pending[table] = []
         self.full = []
@@ -716,30 +709,28 @@ async def main() -> None:
     if options.days < 60:
         parser.error("--days must be at least 60: shop_overview compares the last 30 days with the 30 before")
 
-    root_password = os.environ.get("STARROCKS_ROOT_PASSWORD")
-    if not root_password:
-        raise SystemExit("Set STARROCKS_ROOT_PASSWORD (it is in the platform's .env).")
-    app_user = identifier(os.environ.get("STARROCKS_EXTERNAL_USER", "insights_external"))
-    connection = await asyncmy.connect(
-        host=os.environ.get("INSIGHTS_ENGINE_HOST", "starrocks"),
-        port=int(os.environ.get("INSIGHTS_ENGINE_PORT", "9030")),
-        user="root", password=root_password, autocommit=True)
+    password = os.environ.get("CLICKHOUSE_ADMIN_PASSWORD")
+    if not password:
+        raise SystemExit("Set CLICKHOUSE_ADMIN_PASSWORD (it is in the platform's .env).")
+    app_user = identifier(os.environ.get("CLICKHOUSE_EXTERNAL_USER", "insights_external"))
+    client = await clickhouse_connect.get_async_client(
+        host=os.environ.get("INSIGHTS_ENGINE_HOST", "clickhouse"),
+        port=int(os.environ.get("INSIGHTS_ENGINE_PORT", "8123")),
+        username=os.environ.get("CLICKHOUSE_ADMIN_USER", "admin"), password=password,
+        # A column without NOT NULL may be empty, as in Iceberg.
+        settings={"data_type_default_nullable": 1})
 
     database = options.database
     started = time.monotonic()
-    async with connection.cursor() as cursor:
-        await cursor.execute(f"CREATE DATABASE IF NOT EXISTS {database}")
-        for table, (columns, sort_key) in TABLES.items():
-            await cursor.execute(f"DROP TABLE IF EXISTS {database}.{table} FORCE")
-            # One backend, so one replica. Rows of a shop sit together and in
-            # key order, as they would in an Iceberg table sorted by its key.
-            await cursor.execute(
-                f"CREATE TABLE {database}.{table} ({columns}) "
-                f"DUPLICATE KEY ({sort_key}) "
-                f"DISTRIBUTED BY HASH ({sort_key.split(',')[0]}) BUCKETS 4 "
-                f"PROPERTIES ('replication_num' = '1')")
+    await client.command(f"CREATE DATABASE IF NOT EXISTS {database}")
+    for table, (columns, sort_key) in TABLES.items():
+        await client.command(f"DROP TABLE IF EXISTS {database}.{table} SYNC")
+        # Rows of a shop sit together and in key order, as they would in an
+        # Iceberg table sorted by its key.
+        await client.command(
+            f"CREATE TABLE {database}.{table} ({columns}) ENGINE = MergeTree ORDER BY ({sort_key})")
 
-    loader = Loader(connection, database)
+    loader = Loader(client, database)
     generator = Generator(Sampler(options.seed), loader.emit, options.as_of, options.days)
     for shop_id in range(1001, 1001 + options.shops):
         generator.shop(shop_id)
@@ -749,9 +740,8 @@ async def main() -> None:
         await loader.drain()
     await loader.drain(everything=True)
 
-    async with connection.cursor() as cursor:
-        await cursor.execute(f"GRANT SELECT ON ALL TABLES IN DATABASE {database} TO USER '{app_user}'@'%'")
-    await connection.ensure_closed()
+    await client.command(f"GRANT SELECT ON {database}.* TO {app_user}")
+    await client.close()
 
     for table, count in loader.row_counts.items():
         print(f"  {table:<24}{count:>10,} rows")

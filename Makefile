@@ -9,7 +9,7 @@ SUBMIT := $(SPARK_EXEC) spark-submit --driver-memory 512m --conf spark.driver.ho
 JOBS := /opt/platform/spark/jobs
 SOURCE ?= marketplace
 # Every optional group, so that down and clean also reach the ones switched off in .env.
-ALL_PROFILES := --profile airflow --profile cdc --profile traffic --profile starrocks --profile spark --profile source
+ALL_PROFILES := --profile airflow --profile cdc --profile traffic --profile clickhouse --profile spark --profile source
 SCHEMA ?= public
 N ?= 5
 
@@ -35,7 +35,7 @@ up: init ## Start everything selected by COMPOSE_PROFILES in .env
 	@$(MAKE) --no-print-directory urls
 
 up-dashboard: init ## Start only the merchant dashboard and what it reads; run make down first if the pipelines are up
-	COMPOSE_PROFILES=starrocks $(COMPOSE) up -d
+	COMPOSE_PROFILES=clickhouse $(COMPOSE) up -d
 	@set -a; . ./.env; set +a; echo "  Insights         http://localhost:$$INSIGHTS_PORT"
 
 down: ## Stop everything, keeping all data
@@ -60,7 +60,7 @@ urls: ## Print the UIs and where to find their logins
 	echo "  Spark master     http://localhost:$$SPARK_MASTER_UI_PORT"; \
 	echo "  SQL (JDBC)       jdbc:hive2://localhost:$$SQL_PORT   or: make sql"; \
 	echo "  Insights         http://localhost:$$INSIGHTS_PORT           leads to /internal, /seller and /buyer; there is no login"; \
-	echo "  StarRocks        mysql -h 127.0.0.1 -P $$STARROCKS_SQL_PORT -u $$STARROCKS_EXTERNAL_USER -p   or: make serve-sql"; \
+	echo "  ClickHouse       http://localhost:$${CLICKHOUSE_HTTP_PORT:-8123}           for SQL clients, or: make serve-sql"; \
 	echo "  Source Postgres  localhost:$$PROD_PG_PORT                    or: make psql-prod"; \
 	echo ""
 
@@ -69,9 +69,10 @@ passwords: ## Print the generated logins for the UIs and databases
 	echo ""; \
 	echo "  Airflow            $$AIRFLOW_ADMIN_USER / $$AIRFLOW_ADMIN_PASSWORD"; \
 	echo "  RustFS console     $$RUSTFS_ACCESS_KEY / $$RUSTFS_SECRET_KEY"; \
-	echo "  StarRocks          $$STARROCKS_EXTERNAL_USER / $$STARROCKS_EXTERNAL_PASSWORD   (reads serving; administrator: root / $$STARROCKS_ROOT_PASSWORD)"; \
-	echo "                     $$STARROCKS_INTERNAL_USER / $$STARROCKS_INTERNAL_PASSWORD   (reads gold, marts and internal_mcp)"; \
-	echo "                     $$STARROCKS_MCP_READER_USER / $$STARROCKS_MCP_READER_PASSWORD   (reads internal_mcp; for the MCP server)"; \
+	echo "  ClickHouse         $${CLICKHOUSE_EXTERNAL_USER:-insights_external} / $$CLICKHOUSE_EXTERNAL_PASSWORD   (reads serving; administrator: $${CLICKHOUSE_ADMIN_USER:-admin} / $$CLICKHOUSE_ADMIN_PASSWORD)"; \
+	echo "                     $${CLICKHOUSE_INTERNAL_USER:-insights_internal} / $$CLICKHOUSE_INTERNAL_PASSWORD   (reads gold, marts and internal_mcp)"; \
+	echo "                     $${CLICKHOUSE_MCP_READER_USER:-internal_mcp_reader} / $$CLICKHOUSE_MCP_READER_PASSWORD   (reads internal_mcp; for the MCP server)"; \
+	echo "                     $${CLICKHOUSE_MCP_WRITER_USER:-internal_mcp_writer} / $$CLICKHOUSE_MCP_WRITER_PASSWORD   (writes the views in internal_mcp; for its dbt project)"; \
 	echo "  Source Postgres    $$PROD_PG_USER / $$PROD_PG_PASSWORD   (localhost:$$PROD_PG_PORT, database $$PROD_PG_DB)"; \
 	echo "  Metadata Postgres  $$META_PG_USER / $$META_PG_PASSWORD   (localhost:$$META_PG_PORT)"; \
 	echo ""
@@ -85,10 +86,10 @@ clean: ## Stop everything and DELETE all data (asks first)
 sql: ## Open a SQL prompt on the lakehouse
 	docker exec -it edp-kyuubi-1 kyuubi-beeline -u jdbc:hive2://kyuubi:10009 -n $$USER --silent=true
 
-serve-sql: ## Open a SQL prompt on StarRocks, the serving engine, as the read-only user that sees the serving tables
-	@set -a; . ./.env; set +a; docker exec -it -e MYSQL_PWD="$$STARROCKS_EXTERNAL_PASSWORD" edp-starrocks-1 mysql -h 127.0.0.1 -P 9030 -u "$$STARROCKS_EXTERNAL_USER" -D lakehouse.serving
+serve-sql: ## Open a SQL prompt on ClickHouse, the serving engine, as the read-only user that sees the serving tables
+	@set -a; . ./.env; set +a; docker exec -it -e CLICKHOUSE_PASSWORD="$$CLICKHOUSE_EXTERNAL_PASSWORD" edp-clickhouse-1 clickhouse-client --user "$${CLICKHOUSE_EXTERNAL_USER:-insights_external}" --database lakehouse
 
-# How the load test is run: MODE=sql asks StarRocks directly, MODE=http goes through the insights API.
+# How the load test is run: MODE=sql asks ClickHouse directly, MODE=http goes through the insights API.
 MODE ?= sql
 LEVELS ?= 1,10,25,50,100
 DURATION ?= 30
