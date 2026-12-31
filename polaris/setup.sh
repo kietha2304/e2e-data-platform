@@ -86,6 +86,12 @@ if [ -n "${POLARIS_SERVING_CLIENT_ID:-}" ] && [ -n "${POLARIS_SERVING_CLIENT_SEC
       call PUT "$ROLES/serving_reader/grants" '{"grant": {"type": "namespace", "namespace": ["'"$ns"'"], "privilege": "'"$privilege"'"}}'
     done
   done
+  # In the other namespaces, the names of the tables and nothing more: not their columns and
+  # not their rows. ClickHouse can only list the tables of all namespaces together, and
+  # one refusal fails the whole list.
+  for ns in default bronze silver; do
+    call PUT "$ROLES/serving_reader/grants" '{"grant": {"type": "namespace", "namespace": ["'"$ns"'"], "privilege": "TABLE_LIST"}}'
+  done
   call POST "$MGMT/principal-roles" '{"principalRole": {"name": "lakehouse_serving"}}'
   call PUT "$MGMT/principal-roles/lakehouse_serving/catalog-roles/$POLARIS_CATALOG" '{"catalogRole": {"name": "serving_reader"}}'
   call POST "$MGMT/principals" '{"principal": {"name": "svc_serving"}, "credentialRotationRequired": false}'

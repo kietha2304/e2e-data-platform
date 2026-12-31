@@ -918,7 +918,7 @@ No load test is planned; the last instruction on that was to run no more.
 | The agent's metrics | An adapter of our own for MetricFlow | MetricFlow's own support for ClickHouse |
 | Accounts | Three that read; the writer was a Polaris account | Four ClickHouse users: three that read, and `internal_mcp_writer`, which can change the views in `internal_mcp` and nothing else |
 | A new version of a table | Seen at once | Seen within a minute |
-| Listing the lakehouse's tables | Works | Fails, because Polaris refuses the list for `bronze` and `silver` |
+| Listing the lakehouse's tables | Works, one namespace at a time | Works for all namespaces together. It failed at first, because Polaris refused the list for `bronze` and `silver`; since 2026-12-30 ClickHouse's account sees the names of the tables there, and still cannot open them |
 
 What was checked before the switch:
 

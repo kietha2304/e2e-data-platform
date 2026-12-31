@@ -33,9 +33,9 @@ admin() {
 # The lakehouse. ClickHouse reads Polaris with an account that opens the gold, marts and serving
 # namespaces only, and reads the files with the short-lived storage credentials Polaris hands out
 # for each table. It holds no storage key. A table is called lakehouse.`gold.dim_shops`: the
-# namespace is part of the table's name. SHOW TABLES fails on it: ClickHouse then asks for the tables
-# of every namespace, and Polaris refuses those of the others. Dropping the database forgets the
-# catalog and no table.
+# namespace is part of the table's name. SHOW TABLES asks for the tables of every namespace, so Polaris
+# lets the account see the names of the others too (polaris/setup.sh). Dropping the database forgets
+# the catalog and no table.
 echo "DROP DATABASE IF EXISTS lakehouse" | admin
 admin <<SQL
 CREATE DATABASE lakehouse

@@ -181,7 +181,7 @@ Five more containers run at every start, do one setup task and exit:
 |---|---|
 | `rustfs-setup` | The `lakehouse` bucket in RustFS |
 | `polaris-bootstrap` | Polaris's realm and root account |
-| `polaris-setup` | The catalog; its namespaces (`bronze`, `silver`, `gold`, `marts`, `serving`, `default`); the roles; and two service accounts: `svc_engine` (Spark and dbt, read and write) and `svc_serving` (ClickHouse, read only, `gold`, `marts` and `serving` only) |
+| `polaris-setup` | The catalog; its namespaces (`bronze`, `silver`, `gold`, `marts`, `serving`, `default`); the roles; and two service accounts: `svc_engine` (Spark and dbt, read and write) and `svc_serving` (ClickHouse, read only, `gold`, `marts` and `serving` only; of the other namespaces it sees the names of the tables) |
 | `airflow-init` | Airflow's database, the admin user and the `spark` pool |
 | `clickhouse-setup` | ClickHouse's databases `lakehouse` (the Polaris catalog) and `internal_mcp` (views), and four users: `insights_external`, which reads `serving` and which the insights app logs in as; `insights_internal`, which reads `gold`, `marts` and `internal_mcp` and which its internal page logs in as; `internal_mcp_writer`, which the dbt project of the text-to-sql agent builds the views in `internal_mcp` with; and `internal_mcp_reader`, which that agent's MCP server logs in as and which reads only `internal_mcp` |
 
@@ -474,7 +474,14 @@ The endpoint is Apache Kyuubi, which runs the queries on the Spark cluster. Thre
 
 ### ClickHouse, for quick reads of the serving tables
 
-`make serve-sql` opens a prompt on ClickHouse as the read-only user `insights_external`. Any ClickHouse client or driver works: in DBeaver, create a **ClickHouse** connection to host `localhost`, port `8123`, database `lakehouse`, user `insights_external`, password `CLICKHOUSE_EXTERNAL_PASSWORD` from `.env`. The namespace is part of a table's name, so the name goes in backticks: `` lakehouse.`<namespace>.<table>` ``.
+`make serve-sql` opens a prompt on ClickHouse as the read-only user `insights_external`. Any ClickHouse client or driver works: in DBeaver, create a **ClickHouse** connection to host `localhost`, port `8123`, database `lakehouse`, user `insights_external`, password `CLICKHOUSE_EXTERNAL_PASSWORD` from `.env`. The namespace is part of a table's name, so the name goes in backticks: `` lakehouse.`<namespace>.<table>` ``. To browse `gold` and `marts`, log in as `insights_internal` instead.
+
+DBeaver needs two entries under **Driver properties** of that connection:
+
+| Property | Value | Why |
+|---|---|---|
+| `compress` | `false` | DBeaver's driver (0.6.1) cannot read the way this version of ClickHouse compresses its answers. Without this the login succeeds and everything after it fails |
+| `custom_http_params` | `show_data_lake_catalogs_in_system_tables=1,database_datalake_require_metadata_access=0` | ClickHouse leaves the tables of a catalog out of its lists unless asked, so `lakehouse` looks empty. The second setting skips tables the account may not open, instead of failing |
 
 ```sql
 SELECT shop_id, shop_name, market_code, sales_7d, orders_7d, rating_average
@@ -497,9 +504,9 @@ Each user reads its own part and can write nothing:
 | `internal_mcp_reader` | `CLICKHOUSE_MCP_READER_PASSWORD` | `internal_mcp` | The MCP server of the text-to-sql agent |
 | `internal_mcp_writer` | `CLICKHOUSE_MCP_WRITER_PASSWORD` | `gold`, `marts`, `serving` | The agent's dbt project. It writes too, but only the views in `internal_mcp` |
 
-`internal_mcp` is a database in ClickHouse, not a namespace of the lakehouse: views on `gold`, `marts` and `serving` that leave out personal data. For `bronze` and `silver`, use the SQL endpoint (`make sql`); Polaris refuses ClickHouse everything in them.
+`internal_mcp` is a database in ClickHouse, not a namespace of the lakehouse: views on `gold`, `marts` and `serving` that leave out personal data. For `bronze` and `silver`, use the SQL endpoint (`make sql`); Polaris shows ClickHouse the names of their tables, and refuses it their columns and rows.
 
-ClickHouse differs from Spark in three ways that show up here. The tables of `lakehouse` cannot be listed, so `SHOW TABLES` fails on it and the tree in DBeaver stays empty: ClickHouse asks for the tables of every namespace, and Polaris refuses it `bronze` and `silver`. Look a name up in Spark. A table's new version is seen up to a minute after it was written, because its current version is looked up once a minute. And the views Spark can create in the lakehouse cannot be read from ClickHouse.
+ClickHouse differs from Spark in three ways that show up here. `SHOW TABLES FROM lakehouse` lists the tables of all namespaces together, each user seeing its own part; the administrator also sees the names in `bronze` and `silver`, which it cannot open. A table's new version is seen up to a minute after it was written, because its current version is looked up once a minute. And the views Spark can create in the lakehouse cannot be read from ClickHouse.
 
 ### The source database
 
@@ -680,7 +687,7 @@ This setup is for one machine. Before putting it on a shared server, note what i
 - There is no TLS between services.
 - The Spark SQL endpoint has no authentication.
 - **The merchant dashboard has no login.** Anyone who reaches it can open any shop. What it does have: the browser only talks to the API, the API only asks a fixed set of questions about the shop in the address, with every parameter checked and bound, and it logs in to ClickHouse as `insights_external`, which can only read, and only `serving`.
-- **ClickHouse** reads the catalog as `svc_serving`, which Polaris lets open the `gold`, `marts` and `serving` namespaces and nothing else, and reads files with the short-lived credentials Polaris hands out per table. It holds no storage key. Its users are held to their own part by grants and by a read-only setting (see [Querying](#querying)). Its administrator can read whatever `svc_serving` can.
+- **ClickHouse** reads the catalog as `svc_serving`, which Polaris lets open the `gold`, `marts` and `serving` namespaces and nothing else (of the others it sees the names of the tables), and reads files with the short-lived credentials Polaris hands out per table. It holds no storage key. Its users are held to their own part by grants and by a read-only setting (see [Querying](#querying)). Its administrator can read whatever `svc_serving` can.
 - Secrets are in `.env` and are passed to containers as environment variables.
 - Polaris uses the RustFS admin keys to issue short-lived credentials. Spark, dbt and ClickHouse never hold storage keys; they authenticate to Polaris with their own accounts.
 - Columns with personal data (users' email, name and phone, addresses) are described as such, but nothing masks or restricts them yet.
